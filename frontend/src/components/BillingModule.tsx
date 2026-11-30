@@ -93,6 +93,7 @@ export default function BillingModule({
   const [cycle, setCycle] = useState<"monthly" | "yearly">("monthly");
   const [selected, setSelected] = useState("basic");
   const [busy, setBusy] = useState(false);
+  const [checkoutRequested, setCheckoutRequested] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -119,6 +120,7 @@ export default function BillingModule({
 
   const pay = async (checkout: Checkout) => {
     setBusy(true);
+    setCheckoutRequested(false);
     setError("");
     setNotice("Opening secure Razorpay Checkout…");
     try {
@@ -136,24 +138,30 @@ export default function BillingModule({
         handler: async (response: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
           try {
             await api.post("/billing/verify", response);
+            setCheckoutRequested(false);
             setNotice("Payment confirmed. Your company workspace is active.");
             await refresh();
             setBusy(false);
           } catch (err: any) {
+            setCheckoutRequested(false);
             setBusy(false);
             setError(err?.response?.data?.message || "Payment was received but could not be verified yet. Refresh shortly or contact support.");
           }
         },
-        modal: { ondismiss: () => setBusy(false) },
+        modal: { ondismiss: () => { setBusy(false); setCheckoutRequested(false); } },
       });
       instance.on("payment.failed", (event: any) => {
         setBusy(false);
+        setCheckoutRequested(false);
         setError(event?.error?.description || "Payment failed. You can retry from Billing.");
       });
       instance.open();
-      setNotice("Razorpay Checkout was requested. Complete the payment dialog; if it does not appear, check your browser Console and network access to checkout.razorpay.com.");
+      setBusy(false);
+      setCheckoutRequested(true);
+      setNotice("Razorpay Checkout was requested. Complete the payment dialog. If it is not visible, use Retry payment window or check browser access to checkout.razorpay.com.");
     } catch (err: any) {
       setBusy(false);
+      setCheckoutRequested(false);
       setError(err?.message || "Could not start payment.");
     }
   };
@@ -230,7 +238,7 @@ export default function BillingModule({
               {overview?.pendingCheckout?.orderId && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-4">
                   <div className="text-sm text-slate-200">A payment was started for {overview.pendingCheckout.plan?.name || "your plan"} ({overview.pendingCheckout.billingCycle}).</div>
-                  <button disabled={!isAdmin || busy} onClick={continuePending} className="rounded-lg bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-50">{busy ? "Opening Razorpay…" : `Continue payment · ${money(overview.pendingCheckout.amount)}`}</button>
+                  <button disabled={!isAdmin || busy} onClick={continuePending} className="rounded-lg bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-50">{busy ? "Opening Razorpay…" : checkoutRequested ? "Retry payment window" : `Continue payment · ${money(overview.pendingCheckout.amount)}`}</button>
                 </div>
               )}
 
@@ -260,7 +268,7 @@ export default function BillingModule({
               {!isAdmin && <p className="text-xs text-slate-500">Ask your company administrator to change or renew the subscription.</p>}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
                 <p className="max-w-xl text-[10px] leading-4 text-slate-500">Payments are processed by Razorpay. The platform does not store card details. Razorpay checkout may require HTTPS in some production environments; the app will not silently change your plain-HTTP hosting preference.</p>
-                <button disabled={!isAdmin || busy || !selectedPlan || (cycle === "monthly" ? selectedPlan?.monthlyAmountPaise == null : selectedPlan?.yearlyAmountPaise == null)} onClick={startCheckout} className="rounded-lg bg-cyan-400 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-40">{busy ? "Preparing secure checkout…" : `Pay ${selectedPlan ? money(cycle === "monthly" ? selectedPlan.monthlyAmountPaise : selectedPlan.yearlyAmountPaise) : ""}`}</button>
+                <button disabled={!isAdmin || busy || Boolean(overview?.pendingCheckout?.orderId) || !selectedPlan || (cycle === "monthly" ? selectedPlan?.monthlyAmountPaise == null : selectedPlan?.yearlyAmountPaise == null)} onClick={startCheckout} className="rounded-lg bg-cyan-400 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-40">{busy ? "Preparing secure checkout…" : overview?.pendingCheckout?.orderId ? "Continue payment above" : `Pay ${selectedPlan ? money(cycle === "monthly" ? selectedPlan.monthlyAmountPaise : selectedPlan.yearlyAmountPaise) : ""}`}</button>
               </div>
             </>
           )}
