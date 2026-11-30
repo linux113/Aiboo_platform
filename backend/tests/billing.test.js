@@ -11,7 +11,7 @@ const Organization = (await import('../models/Organization.js')).default;
 const User = (await import('../models/User.js')).default;
 const Plan = (await import('../models/Plan.js')).default;
 const Subscription = (await import('../models/Subscription.js')).default;
-const { signupCompany, verifyCheckoutPayment, processRazorpayWebhook } = await import('../services/billing.service.js');
+const { signupCompany, createCheckout, verifyCheckoutPayment, processRazorpayWebhook } = await import('../services/billing.service.js');
 const { requireOrganization } = await import('../middleware/tenant.js');
 
 test('one-time Razorpay Orders do not have a unique index on blank recurring-subscription IDs', () => {
@@ -94,6 +94,31 @@ test('signup remains pending until provider-confirmed capture; payment activates
   }
 });
 
+
+test('checkout blocks an extra charge until the active subscription enters its final 7 days', async () => {
+  const originalOrganizationFindById = Organization.findById;
+  const originalSubscriptionFindOne = Subscription.findOne;
+  const organization = {
+    _id: '650000000000000000000092',
+    isLegacy: false,
+    currentSubscription: '650000000000000000000093',
+  };
+  const activeSubscription = {
+    currentPeriodEnd: new Date(Date.now() + 20 * 86400000),
+  };
+  Organization.findById = () => docQuery(organization);
+  Subscription.findOne = () => docQuery(activeSubscription);
+
+  try {
+    await assert.rejects(
+      createCheckout({ organizationId: organization._id, email: 'owner@example.com', planCode: 'basic', billingCycle: 'monthly' }),
+      (error) => error.statusCode === 409 && /final 7 days/.test(error.message),
+    );
+  } finally {
+    Organization.findById = originalOrganizationFindById;
+    Subscription.findOne = originalSubscriptionFindOne;
+  }
+});
 
 test('paid tenant middleware blocks pending/expired workspaces and permits only current subscriptions or legacy', async () => {
   const originalFindById = Organization.findById;

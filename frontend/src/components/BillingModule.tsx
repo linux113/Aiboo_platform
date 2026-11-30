@@ -117,6 +117,21 @@ export default function BillingModule({
   }, []);
 
   const selectedPlan = useMemo(() => plans.find((plan) => plan.code === selected), [plans, selected]);
+  const renewalLocked = Boolean(
+    overview?.access
+    && !overview.isLegacy
+    && (overview.subscription?.daysRemaining == null || overview.subscription.daysRemaining > 7),
+  );
+  const selectedAmount = cycle === "monthly" ? selectedPlan?.monthlyAmountPaise : selectedPlan?.yearlyAmountPaise;
+  const hasPendingOrder = Boolean(overview?.pendingCheckout?.orderId);
+  const paymentDisabled = !overview || !isAdmin || busy || hasPendingOrder || renewalLocked || !selectedPlan || selectedAmount == null;
+  const paymentButtonLabel = busy
+    ? "Preparing secure checkout…"
+    : hasPendingOrder
+      ? "Continue payment above"
+      : renewalLocked
+        ? "No payment due"
+        : `${overview?.subscription ? "Renew" : "Pay"} ${money(selectedAmount)}`;
 
   const pay = async (checkout: Checkout) => {
     setBusy(true);
@@ -235,7 +250,18 @@ export default function BillingModule({
                 </div>
               </div>
 
-              {overview?.pendingCheckout?.orderId && (
+              {renewalLocked && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 text-sm text-emerald-100">
+                  Your subscription is active through {endDate}. No payment is due now; renewal checkout opens during the final 7 days.
+                </div>
+              )}
+              {overview?.access && !overview.isLegacy && !renewalLocked && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-sm text-amber-100">
+                  Renewal charges now. The new paid period will start after your current period ends.
+                </div>
+              )}
+
+              {overview?.pendingCheckout?.orderId && !renewalLocked && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-4">
                   <div className="text-sm text-slate-200">A payment was started for {overview.pendingCheckout.plan?.name || "your plan"} ({overview.pendingCheckout.billingCycle}).</div>
                   <button disabled={!isAdmin || busy} onClick={continuePending} className="rounded-lg bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-50">{busy ? "Opening Razorpay…" : checkoutRequested ? "Retry payment window" : `Continue payment · ${money(overview.pendingCheckout.amount)}`}</button>
@@ -268,7 +294,7 @@ export default function BillingModule({
               {!isAdmin && <p className="text-xs text-slate-500">Ask your company administrator to change or renew the subscription.</p>}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
                 <p className="max-w-xl text-[10px] leading-4 text-slate-500">Payments are processed by Razorpay. The platform does not store card details. Razorpay checkout may require HTTPS in some production environments; the app will not silently change your plain-HTTP hosting preference.</p>
-                <button disabled={!isAdmin || busy || Boolean(overview?.pendingCheckout?.orderId) || !selectedPlan || (cycle === "monthly" ? selectedPlan?.monthlyAmountPaise == null : selectedPlan?.yearlyAmountPaise == null)} onClick={startCheckout} className="rounded-lg bg-cyan-400 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-40">{busy ? "Preparing secure checkout…" : overview?.pendingCheckout?.orderId ? "Continue payment above" : `Pay ${selectedPlan ? money(cycle === "monthly" ? selectedPlan.monthlyAmountPaise : selectedPlan.yearlyAmountPaise) : ""}`}</button>
+                <button disabled={paymentDisabled} onClick={startCheckout} className="rounded-lg bg-cyan-400 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-40">{paymentButtonLabel}</button>
               </div>
             </>
           )}

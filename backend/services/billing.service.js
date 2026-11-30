@@ -178,6 +178,25 @@ export async function createCheckout({ organizationId, email, planCode, billingC
   }
   const organization = await Organization.findById(organizationId);
   if (!organization || organization.isLegacy) throw Object.assign(new Error('Billing is not available for this workspace.'), { statusCode: 403 });
+  const now = new Date();
+  const current = organization.currentSubscription
+    ? await Subscription.findOne({
+      _id: organization.currentSubscription,
+      organization: organization._id,
+      status: 'active',
+      currentPeriodEnd: { $gt: now },
+    })
+    : await Subscription.findOne({
+      organization: organization._id,
+      status: 'active',
+      currentPeriodEnd: { $gt: now },
+    }).sort({ currentPeriodEnd: -1 });
+  const daysRemaining = current?.currentPeriodEnd
+    ? Math.ceil((current.currentPeriodEnd.getTime() - now.getTime()) / 86400000)
+    : null;
+  if (current && (daysRemaining === null || daysRemaining > 7)) {
+    throw Object.assign(new Error('Your subscription is active. Renewal checkout is available during the final 7 days of the paid period.'), { statusCode: 409 });
+  }
   const plan = await Plan.findOne({ code, enabled: true });
   if (!plan) throw Object.assign(new Error('This plan is unavailable.'), { statusCode: 404 });
   const amountPaise = amountFor(plan, cycle);
@@ -310,7 +329,7 @@ export async function getBillingOverview(organizationId) {
       plan: current.plan, billingCycle: current.billingCycle, currentPeriodStart: current.currentPeriodStart,
       currentPeriodEnd: expiresAt, daysRemaining,
     } : null,
-    pendingCheckout: pending ? {
+    pendingCheckout: pending && (!activeNow || daysRemaining <= 7) ? {
       subscriptionId: String(pending._id), plan: pending.plan, billingCycle: pending.billingCycle,
       orderId: pending.providerOrderId || null, amount: pendingAmount, currency: pending.metadata?.currency || 'INR',
       keyId: process.env.RAZORPAY_KEY_ID || '',
