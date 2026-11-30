@@ -10,6 +10,10 @@ Billing uses prepaid monthly or yearly periods. A renewal payment is required to
 4. Sign in with the platform Super Admin account and enter monthly/yearly INR prices in the platform-only pricing screen. Prices are stored as paise. Blank prices disable online checkout for that billing cycle.
 5. Configure a Razorpay webhook to send `payment.captured` events to `/api/billing/webhooks/razorpay`, using the same webhook secret configured in step 1.
 
+## Existing database index repair
+
+If signup fails with duplicate key `provider_1_providerSubscriptionId_1`, stop the backend, confirm `MONGO_URI` points to the intended database, and run `npm run billing:migrate-index` once from `backend/`. It removes only the obsolete unique index on the unused recurring-subscription ID; it does not delete subscription records. Then restart the backend. Back up any non-test database before schema maintenance.
+
 Company signup creates a pending workspace and its first admin. The workspace activates only after Razorpay confirms a captured payment. On expiry, protected workspace APIs, agent credentials, and dashboard sockets are denied; the authenticated Billing screen remains available for renewal. The agent license-heartbeat endpoint remains available to tenant-bound agent credentials and returns `active: false` when expired.
 
 ## HTTP constraint

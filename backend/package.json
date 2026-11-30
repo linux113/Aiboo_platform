@@ -14,6 +14,7 @@
     "add-user": "node create-user.js",
     "users": "node create-user.js --list",
     "plans:seed": "node seed-plans.js",
+    "billing:migrate-index": "node migrate-billing-index.js",
     "bootstrap:super-admin": "node bootstrap-super-admin.js",
     "tenant:migrate-legacy": "node migrate-legacy-tenant.js"
   },

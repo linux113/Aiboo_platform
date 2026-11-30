@@ -14,6 +14,14 @@ const Subscription = (await import('../models/Subscription.js')).default;
 const { signupCompany, verifyCheckoutPayment, processRazorpayWebhook } = await import('../services/billing.service.js');
 const { requireOrganization } = await import('../middleware/tenant.js');
 
+test('one-time Razorpay Orders do not have a unique index on blank recurring-subscription IDs', () => {
+  const indexes = Subscription.schema.indexes();
+  assert.equal(
+    indexes.some(([keys, options]) => keys.providerSubscriptionId && options.unique),
+    false,
+  );
+});
+
 const docQuery = (value) => ({ select() { return this; }, then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); } });
 const responseStub = () => ({ code: 200, body: null, status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } });
 const jsonResponse = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, async json() { return data; } });

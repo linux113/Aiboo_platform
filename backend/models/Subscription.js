@@ -7,7 +7,9 @@ const subscriptionSchema = new mongoose.Schema({
   billingCycle: { type: String, required: true, enum: ['monthly', 'yearly'] },
   provider: { type: String, enum: ['razorpay'], default: 'razorpay' },
   providerCustomerId: { type: String, default: '', index: true },
-  providerSubscriptionId: { type: String, default: '', index: true },
+  // This integration uses one-time Razorpay Orders, not recurring subscriptions.
+  // Leave this unset unless a future recurring-billing integration assigns it.
+  providerSubscriptionId: { type: String, default: undefined },
   providerOrderId: { type: String, default: '', index: true },
   status: {
     type: String,
@@ -26,6 +28,5 @@ const subscriptionSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 subscriptionSchema.index({ organization: 1, status: 1, currentPeriodEnd: 1 });
-subscriptionSchema.index({ provider: 1, providerSubscriptionId: 1 }, { unique: true, sparse: true });
 
 export default mongoose.model('Subscription', subscriptionSchema);
