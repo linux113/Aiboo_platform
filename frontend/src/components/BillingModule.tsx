@@ -25,35 +25,66 @@ const money = (paise: number | null | undefined) => paise == null
   ? "Custom pricing"
   : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(paise / 100);
 
-async function loadCheckoutScript() {
-  if ((window as any).Razorpay) return;
-  await new Promise<void>((resolve, reject) => {
+let checkoutScriptPromise: Promise<void> | null = null;
+
+function loadCheckoutScript(): Promise<void> {
+  if ((window as any).Razorpay) return Promise.resolve();
+  if (checkoutScriptPromise) return checkoutScriptPromise;
+
+  checkoutScriptPromise = new Promise<void>((resolve, reject) => {
     const existing = document.querySelector<HTMLScriptElement>('script[data-razorpay-checkout="true"]');
-    if (existing) {
-      existing.addEventListener("load", () => resolve(), { once: true });
-      existing.addEventListener("error", () => reject(new Error("Could not load Razorpay checkout.")), { once: true });
-      if ((window as any).Razorpay) resolve();
-      return;
-    }
-    const script = document.createElement("script");
+    const script = existing || document.createElement("script");
     const configuredCheckoutUrl = String(import.meta.env.VITE_RAZORPAY_CHECKOUT_SCRIPT_URL || "").trim();
     const checkoutUrl = configuredCheckoutUrl || "https://checkout.razorpay.com/v1/checkout.js";
-    if (new URL(checkoutUrl).protocol !== "https:") throw new Error("Razorpay checkout must load over HTTPS.");
-    script.src = checkoutUrl;
-    script.async = true;
-    script.dataset.razorpayCheckout = "true";
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error("Could not load Razorpay checkout."));
-    document.body.appendChild(script);
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      script.removeEventListener("load", onLoad);
+      script.removeEventListener("error", onError);
+      if (error) reject(error);
+      else if ((window as any).Razorpay) resolve();
+      else reject(new Error("Razorpay checkout loaded but its payment interface was unavailable. Check the browser Console and network connection."));
+    };
+    const onLoad = () => finish();
+    const onError = () => finish(new Error("Could not load Razorpay checkout. Check your internet connection or browser extensions."));
+    const timeout = window.setTimeout(() => finish(new Error("Razorpay checkout did not load within 15 seconds. Check that checkout.razorpay.com is reachable and not blocked.")), 15000);
+
+    if (new URL(checkoutUrl).protocol !== "https:") {
+      finish(new Error("Razorpay checkout must load over HTTPS."));
+      return;
+    }
+
+    if ((window as any).Razorpay) {
+      finish();
+      return;
+    }
+
+    script.addEventListener("load", onLoad, { once: true });
+    script.addEventListener("error", onError, { once: true });
+    if (!existing) {
+      script.src = checkoutUrl;
+      script.async = true;
+      script.dataset.razorpayCheckout = "true";
+      document.body.appendChild(script);
+    }
+  }).catch((error) => {
+    checkoutScriptPromise = null;
+    throw error;
   });
+
+  return checkoutScriptPromise;
 }
 
 export default function BillingModule({
   onClose,
+  onSignOut,
   isAdmin,
   onUpdated,
 }: {
   onClose: () => void;
+  onSignOut: () => void;
   isAdmin: boolean;
   onUpdated?: (overview: Overview) => void;
 }) {
@@ -79,6 +110,9 @@ export default function BillingModule({
 
   useEffect(() => {
     refresh().catch((err) => setError(err?.response?.data?.message || "Could not load billing information."));
+    // Load the hosted checkout SDK before the user presses the payment button,
+    // so a slow script download cannot leave the click stuck in a waiting state.
+    loadCheckoutScript().catch((err) => setError(err?.message || "Could not load Razorpay checkout."));
   }, []);
 
   const selectedPlan = useMemo(() => plans.find((plan) => plan.code === selected), [plans, selected]);
@@ -86,6 +120,7 @@ export default function BillingModule({
   const pay = async (checkout: Checkout) => {
     setBusy(true);
     setError("");
+    setNotice("Opening secure Razorpay Checkout…");
     try {
       await loadCheckoutScript();
       const Razorpay = (window as any).Razorpay;
@@ -116,6 +151,7 @@ export default function BillingModule({
         setError(event?.error?.description || "Payment failed. You can retry from Billing.");
       });
       instance.open();
+      setNotice("Razorpay Checkout was requested. Complete the payment dialog; if it does not appear, check your browser Console and network access to checkout.razorpay.com.");
     } catch (err: any) {
       setBusy(false);
       setError(err?.message || "Could not start payment.");
@@ -127,11 +163,13 @@ export default function BillingModule({
     setBusy(true);
     setError("");
     try {
-      const { data } = await api.post("/billing/checkout", { planCode: selected, billingCycle: cycle });
-      await pay(data);
+      await api.post("/billing/checkout", { planCode: selected, billingCycle: cycle });
+      await refresh();
+      setNotice("Payment order is ready. Click Continue payment to open Razorpay Checkout.");
     } catch (err: any) {
-      setBusy(false);
       setError(err?.response?.data?.message || "Could not create the payment order.");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -160,7 +198,11 @@ export default function BillingModule({
             <p className="text-[10px] uppercase tracking-[0.2em] text-cyan-400">Workspace billing</p>
             <h2 className="mt-1 text-xl font-semibold text-white">{overview?.organization?.name || "Billing"}</h2>
           </div>
-          <button onClick={onClose} className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-900" aria-label="Close billing">Close</button>
+          {overview?.access || overview?.isLegacy ? (
+            <button onClick={onClose} className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-900" aria-label="Close billing">Close</button>
+          ) : (
+            <button onClick={onSignOut} className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-900" aria-label="Sign out">Sign out</button>
+          )}
         </header>
         <div className="space-y-5 p-5">
           {error && <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-200">{error}</div>}
@@ -188,7 +230,7 @@ export default function BillingModule({
               {overview?.pendingCheckout?.orderId && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-4">
                   <div className="text-sm text-slate-200">A payment was started for {overview.pendingCheckout.plan?.name || "your plan"} ({overview.pendingCheckout.billingCycle}).</div>
-                  <button disabled={!isAdmin || busy} onClick={continuePending} className="rounded-lg bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-50">Continue payment · {money(overview.pendingCheckout.amount)}</button>
+                  <button disabled={!isAdmin || busy} onClick={continuePending} className="rounded-lg bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-50">{busy ? "Opening Razorpay…" : `Continue payment · ${money(overview.pendingCheckout.amount)}`}</button>
                 </div>
               )}
 
@@ -218,7 +260,7 @@ export default function BillingModule({
               {!isAdmin && <p className="text-xs text-slate-500">Ask your company administrator to change or renew the subscription.</p>}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
                 <p className="max-w-xl text-[10px] leading-4 text-slate-500">Payments are processed by Razorpay. The platform does not store card details. Razorpay checkout may require HTTPS in some production environments; the app will not silently change your plain-HTTP hosting preference.</p>
-                <button disabled={!isAdmin || busy || !selectedPlan || (cycle === "monthly" ? selectedPlan?.monthlyAmountPaise == null : selectedPlan?.yearlyAmountPaise == null)} onClick={startCheckout} className="rounded-lg bg-cyan-400 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-40">{busy ? "Waiting for payment…" : `Pay ${selectedPlan ? money(cycle === "monthly" ? selectedPlan.monthlyAmountPaise : selectedPlan.yearlyAmountPaise) : ""}`}</button>
+                <button disabled={!isAdmin || busy || !selectedPlan || (cycle === "monthly" ? selectedPlan?.monthlyAmountPaise == null : selectedPlan?.yearlyAmountPaise == null)} onClick={startCheckout} className="rounded-lg bg-cyan-400 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-40">{busy ? "Preparing secure checkout…" : `Pay ${selectedPlan ? money(cycle === "monthly" ? selectedPlan.monthlyAmountPaise : selectedPlan.yearlyAmountPaise) : ""}`}</button>
               </div>
             </>
           )}

@@ -108,6 +108,9 @@ export default function App() {
   const [userRole, setUserRole] = useState(() => parseToken(getToken())?.role || "admin");
   const [billingOpen, setBillingOpen] = useState(false);
   const [billingSummary, setBillingSummary] = useState<any>(null);
+  const [billingStatusReady, setBillingStatusReady] = useState(false);
+  const [billingCheckAttempt, setBillingCheckAttempt] = useState(0);
+  const workspaceAccess = billingSummary?.access === true || billingSummary?.isLegacy === true;
   const [mustChangePw, setMustChangePw] = useState(() => localStorage.getItem("aiboo_must_change_pw") === "1");
   const socketRef = useRef<Socket | null>(null);
   const [connected, setConnected] = useState(false);
@@ -285,13 +288,28 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!token) { setBillingSummary(null); return; }
-    api.get("/billing").then((res) => setBillingSummary(res.data)).catch(() => setBillingSummary(null));
-  }, [token, billingOpen]);
+    if (!token) {
+      setBillingSummary(null);
+      setBillingStatusReady(false);
+      return;
+    }
+    let current = true;
+    setBillingStatusReady(false);
+    api.get("/billing").then((res) => {
+      if (!current) return;
+      setBillingSummary(res.data);
+      if (res.data?.access === false && !res.data?.isLegacy) setBillingOpen(true);
+    }).catch(() => {
+      if (current) setBillingSummary(null);
+    }).finally(() => {
+      if (current) setBillingStatusReady(true);
+    });
+    return () => { current = false; };
+  }, [token, billingCheckAttempt]);
 
   // ---- Main effect: socket + initial fetch ----
   useEffect(() => {
-    if (!token) return;
+    if (!token || !workspaceAccess) return;
     const payload = parseToken(token);
     if (payload?.email) setUserEmail(payload.email);
     if (payload?.name) setUserName(payload.name);
@@ -443,11 +461,11 @@ export default function App() {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [token]);
+  }, [token, workspaceAccess]);
 
   // ---- NEW: refresh endpoints list every 30 seconds so active/offline status updates ----
   useEffect(() => {
-    if (!token) return;
+    if (!token || !workspaceAccess) return;
     const refresh = async () => {
       try {
         const resp = await api.get(`/agent/endpoints`).catch(() => ({ data: [] }));
@@ -459,11 +477,11 @@ export default function App() {
     };
     const iv = setInterval(refresh, 30000);
     return () => clearInterval(iv);
-  }, [token]);
+  }, [token, workspaceAccess]);
 
   // ---- Alerts that still need action (badge on the Alerts tab) ----
   useEffect(() => {
-    if (!token) return;
+    if (!token || !workspaceAccess) return;
     let stop = false;
     const t = setTimeout(async () => {
       try {
@@ -472,11 +490,11 @@ export default function App() {
       } catch { /* backend without alert routes - keep 0 */ }
     }, 800);
     return () => { stop = true; clearTimeout(t); };
-  }, [token, alertTick]);
+  }, [token, alertTick, workspaceAccess]);
 
   // ---- Approvals waiting for a person (badge on the Response tab) ----
   useEffect(() => {
-    if (!token) return;
+    if (!token || !workspaceAccess) return;
     let stop = false;
     const get = async () => {
       try {
@@ -488,18 +506,18 @@ export default function App() {
     // also catches approvals that expired while nobody had the dashboard open
     const iv = setInterval(get, 60000);
     return () => { stop = true; clearInterval(iv); };
-  }, [token, responseTick]);
+  }, [token, responseTick, workspaceAccess]);
 
   // ---- NEW: fallback poll for actions every 5s when socket is offline ----
   useEffect(() => {
-    if (!token || connected) return;
+    if (!token || !workspaceAccess || connected) return;
     const iv = setInterval(refreshActions, 5000);
     return () => clearInterval(iv);
-  }, [token, connected, refreshActions]);
+  }, [token, workspaceAccess, connected, refreshActions]);
 
   // ---- Health checks for Agent and CV services ----
   useEffect(() => {
-    if (!token) return;
+    if (!token || !workspaceAccess) return;
     const check = async () => {
       try { await api.get(`/agent/findings`); } catch { return; }
       // Ask the backend which agents are connected on the command channel.
@@ -520,7 +538,7 @@ export default function App() {
     check();
     const hiv = setInterval(check, 30000);
     return () => clearInterval(hiv);
-  }, [token]);
+  }, [token, workspaceAccess]);
 
   // Restore = ask the agent that opened the decoy to close the real port.
   // The lock only flips to RESTORED once the agent confirms.
@@ -567,6 +585,9 @@ export default function App() {
 
   const handleLogin = (t: string) => {
     if (t && t !== "undefined") {
+      setBillingSummary(null);
+      setBillingStatusReady(false);
+      setBillingOpen(false);
       storeToken(t);
       setTokenState(t);
       setUserRole(parseToken(t)?.role || "admin");
@@ -576,6 +597,9 @@ export default function App() {
 
   const handleLogout = () => {
     clearToken();
+    setBillingSummary(null);
+    setBillingStatusReady(false);
+    setBillingOpen(false);
     localStorage.removeItem("aiboo_must_change_pw");
     setMustChangePw(false);
     socketRef.current?.disconnect();
@@ -588,6 +612,16 @@ export default function App() {
     setBillingOpen(true);
   }} />;
   if (String(userRole).toLowerCase() === "super_admin") return <PlatformAdmin name={userName} onLogout={handleLogout} />;
+  if (!billingStatusReady) return <div className="flex min-h-screen items-center justify-center bg-[#020617] text-slate-200">Checking workspace payment status…</div>;
+  if (!billingSummary) return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#020617] px-6 text-center text-slate-200">
+      <p>Workspace access could not be verified. Dashboard data is hidden until the server can confirm your billing status.</p>
+      <div className="flex gap-3">
+        <button onClick={() => setBillingCheckAttempt((attempt) => attempt + 1)} className="rounded-lg bg-cyan-400 px-4 py-2 font-semibold text-slate-950">Retry</button>
+        <button onClick={handleLogout} className="rounded-lg border border-slate-600 px-4 py-2">Sign out</button>
+      </div>
+    </div>
+  );
 
   return (
     <div className="flex min-h-screen flex-col bg-[#020617] text-slate-50">
@@ -708,7 +742,7 @@ export default function App() {
       <nav className="md:hidden fixed inset-x-0 bottom-0 z-30 flex h-12 items-center justify-around border-t border-slate-800/80 bg-black/90 backdrop-blur">
         {NAV.map(n => <button key={n.id} onClick={() => setActive(n.id)} className={cn("flex flex-1 flex-col items-center gap-0.5 py-2 text-[9px]", active === n.id ? "text-cyan-300" : "text-slate-500")}><span>{n.icon}</span>{n.label.split(" ")[0]}</button>)}
       </nav>
-      {billingOpen && <BillingModule onClose={() => setBillingOpen(false)} isAdmin={String(userRole).toLowerCase() === "admin"} onUpdated={setBillingSummary} />}
+      {billingOpen && <BillingModule onClose={() => setBillingOpen(false)} onSignOut={handleLogout} isAdmin={String(userRole).toLowerCase() === "admin"} onUpdated={setBillingSummary} />}
     </div>
   );
 }
