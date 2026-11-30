@@ -95,7 +95,7 @@ export const login = async ({ email, password }) => {
   await User.findByIdAndUpdate(user._id, { lastLogin: new Date() });
   const token = signToken(user);
   // Tell the dashboard to nag the user until a shipped default is replaced.
-  const mustChangePassword = isDefaultPassword(password);
+  const mustChangePassword = user.mustChangePassword === true || isDefaultPassword(password);
   return { token, mustChangePassword, user: publicUser(user) };
 };
 
@@ -114,7 +114,9 @@ export const changePassword = async (userId, { currentPassword, newPassword }) =
   const problem = validateNewPassword(newPassword);
   if (problem) throw { statusCode: 400, message: problem };
   user.password = newPassword; // hashed by the pre-save hook
+  user.mustChangePassword = false;
   await user.save();
+  forgetUser(user._id);
   return { ok: true };
 };
 

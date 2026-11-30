@@ -290,8 +290,10 @@ router.post('/license-heartbeat', validateTenantAgentHeartbeat, (req, res) => {
     endpointId: req.endpointId,
     organizationId: req.organizationId,
     active: req.agent.subscriptionActive,
-    access: req.agent.subscriptionActive ? 'active' : 'restricted',
+    access: req.agent.licenseState || (req.agent.subscriptionActive ? 'active' : 'restricted'),
     expiresAt: req.agent.subscriptionExpiresAt,
+    leaseExpiresAt: req.agent.leaseExpiresAt,
+    licenseLease: req.agent.licenseLease,
     features: req.agent.features || {},
     checkedAt: new Date().toISOString(),
   });

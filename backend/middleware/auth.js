@@ -33,11 +33,12 @@ const freshUser = async (id) => {
   const key = String(id);
   const hit = userCache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit;
-  const u = await User.findById(id).select('role active organization');
+  const u = await User.findById(id).select('role active organization mustChangePassword');
   const fresh = {
     role: u?.role || null,
     active: u ? u.active !== false : false,
     organization: u?.organization ? String(u.organization) : null,
+    mustChangePassword: u?.mustChangePassword === true,
     tenantVerified: !!u,
     at: Date.now(),
   };
@@ -74,7 +75,11 @@ export const protect = async (req, res, next) => {
             role: fresh.role,
             organization: fresh.organization,
             tenantVerified: fresh.tenantVerified,
+            mustChangePassword: fresh.mustChangePassword,
           };
+        }
+        if (fresh.mustChangePassword && !String(req.originalUrl || req.url || '').split('?')[0].endsWith('/change-password')) {
+          return res.status(403).json({ message: 'Change your temporary password before using the workspace.', mustChangePassword: true });
         }
       }
     } catch {

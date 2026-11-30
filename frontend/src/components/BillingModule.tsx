@@ -18,6 +18,10 @@ type Overview = {
   subscription: null | { status: string; plan?: { name: string; code: string; limits?: Plan["limits"] }; billingCycle: string; currentPeriodEnd?: string; daysRemaining: number | null };
   pendingCheckout: null | { plan?: { name: string; code: string }; billingCycle: "monthly" | "yearly"; orderId: string | null; amount: number; currency: string; keyId: string };
   access: boolean;
+  accessState?: string;
+  gracePeriodDays?: number;
+  graceUntil?: string | null;
+  readOnly?: boolean;
   isLegacy: boolean;
 };
 
@@ -239,16 +243,22 @@ export default function BillingModule({
                   <div>
                     <div className="text-[10px] uppercase tracking-wider text-slate-400">Current access</div>
                     <div className="mt-1 font-semibold text-white">
-                      {overview?.subscription?.status === "active" && overview.access ? "Active" : overview?.subscription ? "Expired — renewal required" : "Awaiting first payment"}
+                      {overview?.accessState === "grace" ? "Grace period · read only" : overview?.subscription?.status === "active" && overview.access ? "Active" : overview?.subscription ? "Expired — renewal required" : "Awaiting first payment"}
                       {overview?.subscription?.plan?.name ? ` · ${overview.subscription.plan.name}` : ""}
                     </div>
-                    <div className="mt-1 text-xs text-slate-400">{overview?.access ? `Current paid period ends ${endDate}` : "Dashboard data and agent activity remain restricted until payment is confirmed."}</div>
+                    <div className="mt-1 text-xs text-slate-400">{overview?.accessState === "grace" ? `Paid period ended ${endDate}; grace access ends ${overview.graceUntil ? new Date(overview.graceUntil).toLocaleString() : "soon"}.` : overview?.access ? `Current paid period ends ${endDate}` : "Dashboard data and agent activity remain restricted until payment is confirmed."}</div>
                   </div>
                   {overview?.subscription?.daysRemaining !== null && overview?.subscription?.daysRemaining !== undefined && overview.subscription.daysRemaining >= 0 && overview.subscription.daysRemaining <= 7 && (
                     <span className="rounded-full border border-amber-400/40 bg-amber-400/10 px-3 py-1 text-xs font-medium text-amber-200">{overview.subscription.daysRemaining} day{overview.subscription.daysRemaining === 1 ? "" : "s"} left</span>
                   )}
                 </div>
               </div>
+
+              {overview?.accessState === "grace" && (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-100">
+                  Restricted 3-day grace: monitoring and detection continue, but workspace changes and automatic response actions are paused. Renew now to restore full access.
+                </div>
+              )}
 
               {renewalLocked && (
                 <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 text-sm text-emerald-100">

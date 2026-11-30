@@ -18,6 +18,7 @@ import AlertsModule from "./components/AlertsModule";
 import ReportsModule from "./components/ReportsModule";
 import BillingModule from "./components/BillingModule";
 import PlatformAdmin from "./components/PlatformAdmin";
+import PasswordChangeGate from "./components/PasswordChangeGate";
 import ResponseModule from "./components/ResponseModule";
 import type { Camera, Detection, Threat, AgentFinding, CorrelatedAlert, GateDecision, PseudoLock, Notification, NavId, SearchResult, ActionRecord } from "./types";
 
@@ -612,6 +613,7 @@ export default function App() {
     setBillingOpen(true);
   }} />;
   if (String(userRole).toLowerCase() === "super_admin") return <PlatformAdmin name={userName} onLogout={handleLogout} />;
+  if (mustChangePw) return <PasswordChangeGate onChanged={() => setMustChangePw(false)} onLogout={handleLogout} />;
   if (!billingStatusReady) return <div className="flex min-h-screen items-center justify-center bg-[#020617] text-slate-200">Checking workspace payment status…</div>;
   if (!billingSummary) return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#020617] px-6 text-center text-slate-200">
@@ -642,6 +644,12 @@ export default function App() {
       <main className="relative flex-1 overflow-hidden bg-gradient-to-br from-[#020617] via-slate-950 to-slate-950/90" style={{ height: "calc(100vh - 56px)" }}>
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top,_rgba(34,211,238,0.08),transparent_60%),radial-gradient(circle_at_bottom,_rgba(15,118,110,0.15),transparent_60%)] opacity-80" />
         <div className="relative z-10 flex h-full flex-col">
+          {active === "dashboard" && billingSummary?.accessState === "grace" && (
+            <div className="mx-5 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-xs text-amber-100 flex-shrink-0">
+              <span><b>Read-only grace period.</b> Agent monitoring continues for up to 3 days; response actions and workspace changes are paused. Renew now to restore full access. Grace ends {billingSummary.graceUntil ? new Date(billingSummary.graceUntil).toLocaleString() : "soon"}.</span>
+              <button onClick={() => setBillingOpen(true)} className="rounded-lg border border-amber-300/40 bg-amber-400/10 px-3 py-1 font-semibold hover:bg-amber-400/20">Renew now</button>
+            </div>
+          )}
           {active === "dashboard" && billingSummary?.access && billingSummary?.subscription?.daysRemaining >= 0 && billingSummary.subscription.daysRemaining <= 7 && (
             <div className="mx-5 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-100 flex-shrink-0">
               <span>Subscription expires in <b>{billingSummary.subscription.daysRemaining} day{billingSummary.subscription.daysRemaining === 1 ? "" : "s"}</b> ({new Date(billingSummary.subscription.currentPeriodEnd).toLocaleDateString()}). Renew to keep monitoring active.</span>

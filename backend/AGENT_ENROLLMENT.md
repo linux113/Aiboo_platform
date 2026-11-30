@@ -14,8 +14,21 @@ Company admins can issue one credential per endpoint from **Endpoints → Enroll
 
 The endpoint ID must match the value issued in the dashboard. Linux passes it through `--name`; Windows passes it to `configure.ps1 -EndpointName`. The endpoint configuration contains the key and should remain readable only by the local account that runs the agent.
 
-## License behavior
+## License behavior and grace period
 
-Tenant agent credentials use `/api/agent/license-heartbeat` for the minimal licensing check. Windows checks every 15 seconds and Linux checks at most every 15 seconds. After an inactive response or heartbeat failure, the agents fail closed: they suppress new detection events/reports and automatic response; Windows event-log polling pauses, Linux skips its scan loop, and queued Windows reports are not sent until access is active again. The backend independently rejects tenant reports and actions as soon as the paid term is inactive, so the heartbeat interval does not extend server access. Only the licensing heartbeat remains available for an expired credential. Revocation blocks that credential immediately.
+Tenant agents call `/api/agent/license-heartbeat` every 15 seconds. Each successful heartbeat returns a 60-second HS256-signed lease bound to the tenant, credential, endpoint, entitlement state, and feature flags. The lease is signed with that endpoint's high-entropy enrollment credential; the agent verifies the signature and endpoint binding locally. New agent telemetry requests also send the lease, which the backend validates. HTTPS is strongly recommended for production agent traffic; do not put credentials in screenshots, tickets, URLs, or chat.
 
-Tenant endpoints use the REST command queue (not the legacy shared Socket.IO channel). Dashboard commands are delivered only to the matching endpoint within the same organization and are accepted only while the subscription is active and its plan enables `responseActions` (Business/Enterprise by default). Basic-plan agents continue monitoring but do not poll for or execute response commands. Windows and Linux tenant agents poll over the configured HTTP backend address.
+At paid-period end, a **3-day restricted grace period** begins automatically:
+
+- Company users may read existing workspace data and access Billing/renewal; workspace changes are blocked.
+- The agent continues detection and telemetry reporting.
+- Response actions, playbooks, and custom integrations are disabled.
+- Renewal during grace restores the paid state when payment is provider-confirmed.
+
+After grace ends, dashboard access and non-heartbeat agent traffic are blocked. The minimal license heartbeat remains available and returns `active: false`, allowing the agent to stop work while still checking for renewal. If heartbeat/lease verification fails, the agent fails closed. Credential revocation blocks that endpoint immediately.
+
+Tenant endpoints use the REST command queue (not the legacy shared Socket.IO channel). Commands remain tenant- and endpoint-bound and are only available when the subscription and plan permit response actions. During grace, the agent may report findings but cannot execute or poll response commands.
+
+## Safe expiry verification
+
+Run automated backend tests and the agent's `test_licensing.py` tests first. For a live Windows/Linux agent check, use only a disposable local test database, test company, and test endpoint credential. Never backdate the paid workspace or production subscription. Verify the heartbeat reports `access: grace` and the agent keeps detections/reporting active while response actions are disabled; then use a test-only date more than 3 days in the past to verify `active: false` and that the agent pauses. Restore or discard the test database after the drill.

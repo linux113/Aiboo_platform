@@ -25,6 +25,7 @@ from .events import (
 )
 from .config import config
 from .alert_queue import OfflineQueueManager
+from .license_lease import verify_license_lease
 
 log = logging.getLogger("DashboardBridge")
 
@@ -132,7 +133,10 @@ class DashboardBridge:
         self._endpoint_id = endpoint_id or _get_config_value('AIBOO', 'endpoint_name', socket.gethostname())
         self._tenant_credential = str(self._api_key or '').startswith('aiboo1_')
         self._license_active = not self._tenant_credential
+        self._license_state = "active" if not self._tenant_credential else "restricted"
         self._license_expires_at = None
+        self._license_lease_expires_at = None
+        self._license_lease = None
         self._license_features = {}
         self._response_actions_enabled = not self._tenant_credential
         self.license_status_callback = None
@@ -205,17 +209,17 @@ class DashboardBridge:
         log.info("DashboardBridge stopped")
 
     def _license_deadline_reached(self) -> bool:
-        if not self._license_expires_at:
+        if not self._license_lease_expires_at:
             return False
         try:
-            expiry = datetime.fromisoformat(str(self._license_expires_at).replace('Z', '+00:00'))
+            expiry = datetime.fromisoformat(str(self._license_lease_expires_at).replace('Z', '+00:00'))
             if expiry.tzinfo is None:
                 expiry = expiry.replace(tzinfo=timezone.utc)
             return datetime.now(timezone.utc) >= expiry
         except (TypeError, ValueError):
-            return False
+            return True
 
-    def _check_tenant_license(self) -> tuple[bool, str | None, dict]:
+    def _check_tenant_license(self) -> tuple[bool, str | None, dict, str | None, str | None, str]:
         payload = json.dumps({
             "source": self._endpoint_id,
             "endpoint": self._endpoint_id,
@@ -235,21 +239,28 @@ class DashboardBridge:
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
                 data = json.loads(response.read().decode("utf-8", "replace") or "{}")
-            return data.get("active") is True, data.get("expiresAt"), data.get("features") if isinstance(data.get("features"), dict) else {}
+            lease_token = str(data.get("licenseLease") or "")
+            claims = verify_license_lease(lease_token, self._api_key, self._endpoint_id)
+            features = claims.get("features") if isinstance(claims.get("features"), dict) else {}
+            state = str(claims.get("state") or "restricted")
+            lease_expiry = datetime.fromtimestamp(float(claims["exp"]), timezone.utc).isoformat()
+            return state in ("active", "grace"), data.get("expiresAt"), features, lease_token, lease_expiry, state
         except Exception as exc:
-            log.warning("Tenant license heartbeat failed; company telemetry and agent actions are paused: %s", exc)
-            return False, None, {}
+            log.warning("Tenant license heartbeat/lease verification failed; telemetry and agent actions are paused: %s", exc)
+            return False, None, {}, None, None, "restricted"
 
     async def _send_heartbeat(self) -> None:
         """Send a heartbeat; tenant credentials also refresh their license state."""
         if self._tenant_credential:
-            self._license_active, self._license_expires_at, self._license_features = await asyncio.to_thread(self._check_tenant_license)
+            (self._license_active, self._license_expires_at, self._license_features,
+             self._license_lease, self._license_lease_expires_at, self._license_state) = await asyncio.to_thread(self._check_tenant_license)
+            self._queue.license_lease = self._license_lease
             self._response_actions_enabled = bool(self._license_active and self._license_features.get("responseActions") is True)
             if self.license_status_callback:
                 try: self.license_status_callback(self._license_active, self._license_features)
                 except Exception as exc: log.warning("License-status callback failed: %s", exc)
             if self._license_active:
-                log.info("Company license active through %s", self._license_expires_at or "the current paid period")
+                log.info("Company license lease active in %s state; paid through %s", self._license_state, self._license_expires_at or "the current period")
             else:
                 log.warning("Company license is inactive or could not be verified; telemetry and response actions are paused")
             return
@@ -272,9 +283,9 @@ class DashboardBridge:
                 delay = 60.0
                 if self._tenant_credential:
                     delay = 15.0
-                    if self._license_active and self._license_expires_at:
+                    if self._license_active and self._license_lease_expires_at:
                         try:
-                            expiry = datetime.fromisoformat(str(self._license_expires_at).replace('Z', '+00:00'))
+                            expiry = datetime.fromisoformat(str(self._license_lease_expires_at).replace('Z', '+00:00'))
                             if expiry.tzinfo is None:
                                 expiry = expiry.replace(tzinfo=timezone.utc)
                             delay = max(0.5, min(delay, (expiry - datetime.now(timezone.utc)).total_seconds()))
@@ -292,6 +303,9 @@ class DashboardBridge:
                 log.warning("Heartbeat error: %s", e)
                 if self._tenant_credential:
                     self._license_active = False
+                    self._license_lease = None
+                    self._license_lease_expires_at = None
+                    self._queue.license_lease = None
                     if self.license_status_callback:
                         self.license_status_callback(False, self._license_features)
 

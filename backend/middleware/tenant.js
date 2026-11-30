@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import Organization from '../models/Organization.js';
 import Subscription from '../models/Subscription.js';
 import Plan from '../models/Plan.js';
+import { getSubscriptionAccess, SUBSCRIPTION_GRACE_MS } from '../services/subscriptionAccess.service.js';
 
 const loadOrganization = async (req, res) => {
   if (!req.user) {
@@ -37,12 +38,13 @@ export const requireOrganization = async (req, res, next) => {
   try {
     if (!(await loadOrganization(req, res))) return;
     const org = req.organization;
-    if (org.isLegacy && org.status === 'legacy') return next();
-    const paidAndCurrent = org.status === 'active'
-      && org.subscriptionExpiresAt instanceof Date
-      && org.subscriptionExpiresAt.getTime() > Date.now();
-    if (!paidAndCurrent) {
-      return res.status(402).json({ message: 'Company subscription is not active; open Billing to renew' });
+    const access = getSubscriptionAccess(org);
+    req.subscriptionAccess = access;
+    if (!access.active) {
+      return res.status(402).json({ message: 'Company subscription is not active; open Billing to renew', access: access.state });
+    }
+    if (access.readOnly && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      return res.status(402).json({ message: 'Workspace is in its 3-day read-only grace period. Renew to restore changes and response actions.', access: access.state, graceUntil: access.graceUntil });
     }
     return next();
   } catch (err) {
@@ -55,11 +57,15 @@ export const requirePlanFeature = (feature) => async (req, res, next) => {
   if (req.organization?.isLegacy) return next();
   try {
     const now = new Date();
+    const access = req.subscriptionAccess || getSubscriptionAccess(req.organization, now);
+    if (access.state === 'grace' && ['responseActions', 'playbooks', 'customIntegrations'].includes(feature)) {
+      return res.status(403).json({ message: `${feature} is paused during the subscription grace period`, access: 'grace' });
+    }
     const subscription = await Subscription.findOne({
       organization: req.organizationId,
       status: 'active',
       currentPeriodStart: { $lte: now },
-      currentPeriodEnd: { $gt: now },
+      currentPeriodEnd: { $gt: new Date(now.getTime() - SUBSCRIPTION_GRACE_MS) },
     }).select('plan');
     const plan = subscription
       ? await Plan.findById(subscription.plan).select(`features enabled`)

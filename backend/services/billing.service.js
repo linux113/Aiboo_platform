@@ -5,6 +5,7 @@ import Plan from '../models/Plan.js';
 import Subscription from '../models/Subscription.js';
 import BillingWebhookEvent from '../models/BillingWebhookEvent.js';
 import { isDefaultPassword, validateNewPassword } from '../utils/passwords.js';
+import { getSubscriptionAccess, SUBSCRIPTION_GRACE_DAYS } from './subscriptionAccess.service.js';
 
 const cleanEmail = (value) => String(value || '').trim().toLowerCase();
 const slugBase = (value) => String(value || '').toLowerCase().normalize('NFKD')
@@ -311,7 +312,7 @@ export async function processRazorpayWebhook({ rawBody, signature, eventId, even
 }
 
 export async function getBillingOverview(organizationId) {
-  const organization = await Organization.findById(organizationId).select('name billingEmail status currentSubscription isLegacy');
+  const organization = await Organization.findById(organizationId).select('name billingEmail status currentSubscription subscriptionExpiresAt isLegacy');
   if (!organization) throw Object.assign(new Error('Workspace not found.'), { statusCode: 404 });
   const current = organization.currentSubscription
     ? await Subscription.findOne({ _id: organization.currentSubscription, organization: organization._id }).populate('plan', 'name code limits features')
@@ -319,13 +320,14 @@ export async function getBillingOverview(organizationId) {
   const pending = await Subscription.findOne({ organization: organization._id, status: 'pending_payment' }).sort({ createdAt: -1 }).populate('plan', 'name code');
   const pendingAmount = Number(pending?.metadata?.expectedAmountPaise || 0);
   const now = new Date();
+  const accessState = getSubscriptionAccess({ status: organization.status, isLegacy: organization.isLegacy, subscriptionExpiresAt: current?.currentPeriodEnd || organization.subscriptionExpiresAt }, now);
   const activeNow = current?.status === 'active' && current.currentPeriodEnd > now;
   const expiresAt = current?.currentPeriodEnd || null;
   const daysRemaining = expiresAt ? Math.ceil((expiresAt.getTime() - now.getTime()) / 86400000) : null;
   return {
     organization: { id: String(organization._id), name: organization.name, billingEmail: organization.billingEmail, status: organization.status },
     subscription: current ? {
-      id: String(current._id), status: activeNow ? 'active' : (current.status === 'active' ? 'expired' : current.status),
+      id: String(current._id), status: accessState.state === 'grace' ? 'grace' : activeNow ? 'active' : (current.status === 'active' ? 'expired' : current.status),
       plan: current.plan, billingCycle: current.billingCycle, currentPeriodStart: current.currentPeriodStart,
       currentPeriodEnd: expiresAt, daysRemaining,
     } : null,
@@ -334,7 +336,11 @@ export async function getBillingOverview(organizationId) {
       orderId: pending.providerOrderId || null, amount: pendingAmount, currency: pending.metadata?.currency || 'INR',
       keyId: process.env.RAZORPAY_KEY_ID || '',
     } : null,
-    access: organization.isLegacy || activeNow,
+    access: organization.isLegacy || accessState.active,
+    accessState: organization.isLegacy ? 'legacy' : accessState.state,
+    gracePeriodDays: SUBSCRIPTION_GRACE_DAYS,
+    graceUntil: accessState.state === 'grace' ? accessState.graceUntil : null,
+    readOnly: accessState.readOnly,
     isLegacy: organization.isLegacy,
   };
 }

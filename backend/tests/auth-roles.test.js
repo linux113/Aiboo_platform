@@ -67,6 +67,7 @@ const makeUser = (doc) => {
     role: doc.role || 'viewer',
     organization: doc.organization || ORG_A,
     active: doc.active !== false,
+    mustChangePassword: doc.mustChangePassword === true,
     lastLogin: doc.lastLogin || null,
     createdAt: new Date(),
     async matchPassword(pw) { return bcrypt.compare(pw, this.password); },
@@ -171,6 +172,23 @@ test('all three roles can log in and get their role back', async () => {
     assert.ok(res.data.token);
     assert.equal(res.data.user.password, undefined, 'the hash must never be sent');
   }
+});
+
+test('temporary admin passwords are forced to change before other authenticated APIs work', async () => {
+  const temp = makeUser({ name: 'Temp Admin', email: 'temp-admin@test', password: 'TempAdmin123', role: 'admin', mustChangePassword: true });
+  const tempToken = token('admin', temp.email, temp._id);
+  const blocked = await call('GET', '/api/users', { tok: tempToken });
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.data.mustChangePassword, true);
+  const changed = await call('POST', '/api/auth/change-password', { tok: tempToken, body: { currentPassword: 'TempAdmin123', newPassword: 'FreshPassword456' } });
+  assert.equal(changed.status, 200);
+  const allowed = await call('GET', '/api/users', { tok: tempToken });
+  assert.equal(allowed.status, 200);
+  const login = await call('POST', '/api/auth/login', { body: { email: temp.email, password: 'FreshPassword456' } });
+  assert.equal(login.data.mustChangePassword, false);
+  // Keep this extra fixture from changing the later last-admin guard tests.
+  temp.active = false;
+  temp.role = 'viewer';
 });
 
 test('a wrong password is still refused', async () => {

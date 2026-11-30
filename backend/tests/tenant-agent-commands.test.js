@@ -52,6 +52,7 @@ Organization.findById = (id) => query(['' + ORG_A, '' + ORG_B].includes(String(i
 } : null);
 Subscription.findOne = () => query({ plan: 'business-plan' });
 Plan.findById = () => query({ enabled: true, features: { responseActions: responseActionsEnabled } });
+AgentCredential.updateOne = async () => ({ modifiedCount: 1 });
 AgentCredential.findOne = ({ keyId }) => {
   const found = secretByKey.get(keyId);
   if (!found) return query(null);
@@ -64,7 +65,7 @@ AgentCredential.findOne = ({ keyId }) => {
 let server;
 let base;
 const adminToken = (id = 'company-admin-a') => jwt.sign({ id, role: 'admin' }, process.env.JWT_SECRET);
-const call = (method, path, { body, admin, key, endpoint = ENDPOINT } = {}) => new Promise((resolve, reject) => {
+const call = (method, path, { body, admin, key, endpoint = ENDPOINT, lease } = {}) => new Promise((resolve, reject) => {
   const data = body ? JSON.stringify(body) : null;
   const headers = { 'Content-Type': 'application/json' };
   if (admin) headers.Authorization = `Bearer ${adminToken(admin === true ? 'company-admin-a' : admin)}`;
@@ -72,6 +73,7 @@ const call = (method, path, { body, admin, key, endpoint = ENDPOINT } = {}) => n
     headers['x-api-key'] = key;
     headers['x-endpoint-id'] = endpoint;
   }
+  if (lease) headers['x-license-lease'] = lease;
   if (data) headers['Content-Length'] = Buffer.byteLength(data);
   const req = http.request(`${base}${path}`, { method, headers }, (res) => {
     let raw = '';
@@ -162,10 +164,41 @@ test('plans without response actions cannot dispatch or poll commands', async ()
   responseActionsEnabled = true;
 });
 
-test('expired tenant credentials cannot poll commands', async () => {
+test('three-day grace keeps signed agent telemetry alive but blocks response actions', async () => {
   expires[ORG_A] = new Date(Date.now() - 1000);
-  const response = await call('GET', '/api/agent/commands/pending', { key: agentTokenA });
-  assert.equal(response.status, 401);
+  const heartbeat = await call('POST', '/api/agent/license-heartbeat', {
+    key: agentTokenA,
+    body: { source: ENDPOINT, platform: 'windows' },
+  });
+  assert.equal(heartbeat.status, 200);
+  assert.equal(heartbeat.json.active, true);
+  assert.equal(heartbeat.json.access, 'grace');
+  assert.equal(heartbeat.json.features.responseActions, false);
+  const lease = jwt.verify(heartbeat.json.licenseLease, agentTokenA, { algorithms: ['HS256'], issuer: 'aiboo-platform', audience: 'aiboo-tenant-agent' });
+  assert.equal(lease.endpoint, ENDPOINT);
+  assert.equal(lease.state, 'grace');
+
+  const telemetry = await call('POST', '/api/agent/findings', {
+    key: agentTokenA, lease: heartbeat.json.licenseLease,
+    body: { source: ENDPOINT, threat_type: 'test', severity: 'low', summary: 'grace-period test' },
+  });
+  assert.equal(telemetry.status, 201);
+  const parts = heartbeat.json.licenseLease.split('.');
+  parts[2] = `${parts[2].slice(0, -1)}${parts[2].endsWith('A') ? 'B' : 'A'}`;
+  const badLeaseTelemetry = await call('POST', '/api/agent/findings', {
+    key: agentTokenA, lease: parts.join('.'),
+    body: { source: ENDPOINT, threat_type: 'test', severity: 'low', summary: 'tampered lease' },
+  });
+  assert.equal(badLeaseTelemetry.status, 401);
+  const command = await call('GET', '/api/agent/commands/pending', { key: agentTokenA, lease: heartbeat.json.licenseLease });
+  assert.equal(command.status, 403);
+  expires[ORG_A] = new Date(Date.now() - 4 * 86400000);
+  const outsideGrace = await call('GET', '/api/agent/commands/pending', { key: agentTokenA });
+  assert.equal(outsideGrace.status, 401);
+  const expiredHeartbeat = await call('POST', '/api/agent/license-heartbeat', { key: agentTokenA, body: { source: ENDPOINT } });
+  assert.equal(expiredHeartbeat.status, 200);
+  assert.equal(expiredHeartbeat.json.active, false);
+  assert.equal(expiredHeartbeat.json.access, 'expired');
   expires[ORG_A] = new Date(Date.now() + 60_000);
 });
 

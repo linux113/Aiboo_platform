@@ -46,10 +46,19 @@ test('endpoint keys are unique, returned once, stored as a hash, and stop verify
     assert.equal(entitled.features.responseActions, undefined);
 
     organization = { ...organization, subscriptionExpiresAt: new Date(Date.now() - 1000) };
+    const graceCredential = await service.verifyAgentCredential(issued.token, { includeEntitlements: true });
+    assert.equal(graceCredential.subscriptionActive, true);
+    assert.equal(graceCredential.licenseState, 'grace');
+    assert.equal(graceCredential.features.responseActions, false);
+    assert.ok(graceCredential.licenseLease);
+    const expiredDate = new Date(Date.now() - 4 * 86400000);
+    organization = { ...organization, subscriptionExpiresAt: expiredDate };
     assert.equal(await service.verifyAgentCredential(issued.token), null);
-    const heartbeat = await service.verifyAgentCredential(issued.token, { allowExpired: true });
+    const heartbeat = await service.verifyAgentCredential(issued.token, { allowExpired: true, includeEntitlements: true });
     assert.equal(heartbeat.subscriptionActive, false);
+    assert.equal(heartbeat.licenseState, 'expired');
     assert.equal(heartbeat.endpointId, 'server-01');
+    assert.ok(heartbeat.licenseLease);
   } finally {
     Organization.findById = original.organizationFind;
     Subscription.findOne = original.subscriptionFind;

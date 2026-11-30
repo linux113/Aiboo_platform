@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import { getSubscriptionAccess, SUBSCRIPTION_GRACE_MS } from './subscriptionAccess.service.js';
 import AgentCredential from '../models/AgentCredential.js';
 import Organization from '../models/Organization.js';
 import Subscription from '../models/Subscription.js';
@@ -18,15 +20,25 @@ const validEndpointId = (value) => {
  */
 export async function getAgentPlanFeatures(organizationId) {
   const now = new Date();
+  const organization = await Organization.findById(organizationId).select('status isLegacy subscriptionExpiresAt');
+  const access = getSubscriptionAccess(organization, now);
+  if (!access.active) return {};
   const subscription = await Subscription.findOne({
     organization: organizationId,
     status: 'active',
     currentPeriodStart: { $lte: now },
-    currentPeriodEnd: { $gt: now },
+    currentPeriodEnd: { $gt: new Date(now.getTime() - SUBSCRIPTION_GRACE_MS) },
   }).select('plan');
   if (!subscription) return {};
   const plan = await Plan.findById(subscription.plan).select('features enabled');
-  return plan && plan.enabled !== false ? (plan.features || {}) : {};
+  if (!plan || plan.enabled === false) return {};
+  const features = { ...(plan.features || {}) };
+  if (access.state === 'grace') {
+    features.responseActions = false;
+    features.playbooks = false;
+    features.customIntegrations = false;
+  }
+  return features;
 }
 
 export async function issueAgentCredential({ organizationId, endpointId, label = '', platform = 'unknown', createdBy = null }) {
@@ -87,7 +99,7 @@ export async function issueAgentCredential({ organizationId, endpointId, label =
 }
 
 /** Return the credential's tenant and endpoint only after constant-time verification. */
-export async function verifyAgentCredential(token, { allowExpired = false, includeEntitlements = false } = {}) {
+export async function verifyAgentCredential(token, { allowExpired = false, includeEntitlements = false, licenseLease = '' } = {}) {
   const raw = String(token || '');
   const match = /^aiboo1_([A-Za-z0-9_-]{8,32})\.([A-Za-z0-9_-]{40,64})$/.exec(raw);
   if (!match) return null;
@@ -99,22 +111,36 @@ export async function verifyAgentCredential(token, { allowExpired = false, inclu
   const supplied = Buffer.from(hashSecret(secret), 'hex');
   const stored = Buffer.from(credential.secretHash, 'hex');
   if (supplied.length !== stored.length || !crypto.timingSafeEqual(supplied, stored)) return null;
+  if (licenseLease) {
+    try {
+      const lease = jwt.verify(String(licenseLease), raw, { algorithms: ['HS256'], issuer: 'aiboo-platform', audience: 'aiboo-tenant-agent' });
+      if (lease.sub !== String(credential._id) || lease.endpoint !== credential.endpointId || lease.organization !== String(credential.organization)) return null;
+    } catch { return null; }
+  }
 
-  const organization = await Organization.findById(credential.organization).select('_id status subscriptionExpiresAt');
+  const organization = await Organization.findById(credential.organization).select('_id status isLegacy subscriptionExpiresAt');
   if (!organization || !['active', 'past_due', 'expired'].includes(organization.status)) return null;
-  const subscriptionActive = organization.status === 'active'
-    && organization.subscriptionExpiresAt instanceof Date
-    && organization.subscriptionExpiresAt.getTime() > Date.now();
-  if (!subscriptionActive && !allowExpired) return null;
+  const access = getSubscriptionAccess(organization);
+  if (!access.active && !allowExpired) return null;
+  const features = includeEntitlements && access.active ? await getAgentPlanFeatures(organization._id) : {};
+  const leaseMax = Date.now() + 60_000;
+  const leaseExpiresAt = new Date(access.active && access.graceUntil ? Math.min(leaseMax, access.graceUntil.getTime()) : leaseMax);
+  const signedLease = includeEntitlements ? jwt.sign({
+    iss: 'aiboo-platform', aud: 'aiboo-tenant-agent',
+    sub: String(credential._id), organization: String(organization._id), endpoint: credential.endpointId,
+    state: access.state, features, paidThrough: access.expiresAt?.toISOString() || null,
+  }, raw, { algorithm: 'HS256', expiresIn: Math.max(1, Math.floor((leaseExpiresAt.getTime() - Date.now()) / 1000)) }) : null;
 
   return {
     credentialId: String(credential._id),
     organizationId: String(organization._id),
     endpointId: credential.endpointId,
     platform: credential.platform,
-    subscriptionActive,
+    subscriptionActive: access.active,
+    licenseState: access.state,
     subscriptionExpiresAt: organization.subscriptionExpiresAt || null,
-    ...(includeEntitlements ? { features: subscriptionActive ? await getAgentPlanFeatures(organization._id) : {} } : {}),
+    leaseExpiresAt,
+    ...(includeEntitlements ? { features, licenseLease: signedLease } : {}),
   };
 }
 

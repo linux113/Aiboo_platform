@@ -49,6 +49,10 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
+    if (error.response?.status === 403 && error.response?.data?.mustChangePassword) {
+      localStorage.setItem("aiboo_must_change_pw", "1");
+      window.location.reload();
+    }
     if (error.response?.status === 401) {
       logger.warn("401 Unauthorized — redirecting to login");
       clearToken();

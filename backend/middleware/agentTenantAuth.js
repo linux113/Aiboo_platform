@@ -3,7 +3,8 @@ import { verifyAgentCredential, touchAgentCredential } from '../services/agentCr
 const authenticateTenantAgent = (allowExpired = false, requiredFeature = null, includeEntitlements = false) => async (req, res, next) => {
   try {
     const token = req.headers['x-api-key'] || '';
-    const agent = await verifyAgentCredential(token, { allowExpired, includeEntitlements: includeEntitlements || !!requiredFeature });
+    const licenseLease = allowExpired ? '' : (req.headers['x-license-lease'] || '');
+    const agent = await verifyAgentCredential(token, { allowExpired, includeEntitlements: includeEntitlements || !!requiredFeature, licenseLease });
     if (!agent) return res.status(401).json({ error: 'Invalid, revoked, or inactive agent credential' });
 
     const claimedEndpoint = String(

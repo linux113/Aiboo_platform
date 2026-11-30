@@ -65,6 +65,7 @@ class OfflineQueueManager:
 
         self.remote_url = remote_url
         self.api_key = api_key
+        self.license_lease = None
         self._db_lock = threading.Lock()
         self._running = False
         self._retry_thread = None
@@ -218,6 +219,7 @@ class OfflineQueueManager:
                             headers = {
                                 "Content-Type": "application/json",
                                 "X-API-Key": self.api_key,
+                                **({"X-License-Lease": self.license_lease} if self.license_lease else {}),
                                 # Skip ngrok's free-tier browser interstitial page
                                 "ngrok-skip-browser-warning": "true",
                             }

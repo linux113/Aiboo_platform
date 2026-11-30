@@ -5,13 +5,13 @@
 //        type = risk | compliance | executive
 import express from 'express';
 import { protect } from '../middleware/auth.js';
-import { requireOrganization } from '../middleware/tenant.js';
+import { requireOrganization, requirePlanFeature } from '../middleware/tenant.js';
 import { buildAnalytics } from '../services/reportData.js';
 import { REPORT_TYPES, toCsv, toPdf } from '../services/reportRender.js';
 import logger from '../utils/logger.js';
 
 const router = express.Router();
-router.use(protect, requireOrganization);
+router.use(protect, requireOrganization, requirePlanFeature('reports'));
 
 router.get('/', (req, res) => {
   res.json(Object.entries(REPORT_TYPES).map(([id, title]) => ({ id, title, formats: ['pdf', 'csv', 'json'] })));

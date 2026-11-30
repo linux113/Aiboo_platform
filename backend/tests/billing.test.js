@@ -120,21 +120,40 @@ test('checkout blocks an extra charge until the active subscription enters its f
   }
 });
 
-test('paid tenant middleware blocks pending/expired workspaces and permits only current subscriptions or legacy', async () => {
+test('tenant middleware grants 3-day read-only grace and then blocks access; legacy remains allowed', async () => {
   const originalFindById = Organization.findById;
   const orgId = '650000000000000000000099';
-  const req = { user: { id: 'user', role: 'admin', organization: orgId, tenantVerified: true } };
-  const expiredOrg = { _id: orgId, status: 'active', isLegacy: false, subscriptionExpiresAt: new Date(Date.now() - 1000) };
-  Organization.findById = () => docQuery(expiredOrg);
+  const req = { method: 'GET', user: { id: 'user', role: 'admin', organization: orgId, tenantVerified: true } };
+  const graceOrg = { _id: orgId, status: 'active', isLegacy: false, subscriptionExpiresAt: new Date(Date.now() - 1000) };
+  Organization.findById = () => docQuery(graceOrg);
 
   try {
     let calledNext = false;
     let res = responseStub();
     await requireOrganization(req, res, () => { calledNext = true; });
+    assert.equal(calledNext, true);
+    assert.equal(req.subscriptionAccess.state, 'grace');
+    assert.equal(req.subscriptionAccess.readOnly, true);
+
+    req.method = 'POST';
+    req.organization = undefined;
+    calledNext = false;
+    res = responseStub();
+    await requireOrganization(req, res, () => { calledNext = true; });
     assert.equal(calledNext, false);
     assert.equal(res.code, 402);
 
-    const currentOrg = { ...expiredOrg, subscriptionExpiresAt: new Date(Date.now() + 86400000) };
+    const expiredOrg = { ...graceOrg, subscriptionExpiresAt: new Date(Date.now() - 4 * 86400000) };
+    Organization.findById = () => docQuery(expiredOrg);
+    req.method = 'GET';
+    req.organization = undefined;
+    calledNext = false;
+    res = responseStub();
+    await requireOrganization(req, res, () => { calledNext = true; });
+    assert.equal(calledNext, false);
+    assert.equal(res.code, 402);
+
+    const currentOrg = { ...graceOrg, subscriptionExpiresAt: new Date(Date.now() + 86400000) };
     Organization.findById = () => docQuery(currentOrg);
     req.organization = undefined;
     calledNext = false;

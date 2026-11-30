@@ -18,6 +18,7 @@ const userSchema = new mongoose.Schema(
     // it, so history keeps pointing at a real person. Missing = active, so
     // accounts created before this field existed keep working.
     active: { type: Boolean, default: true },
+    mustChangePassword: { type: Boolean, default: false },
     lastLogin: { type: Date },
   },
   { timestamps: true }

@@ -14,13 +14,18 @@ process.env.REPORT_TZ = 'Asia/Kolkata';
 const mongoose = (await import('mongoose')).default;
 const User = (await import('../models/User.js')).default;
 const Organization = (await import('../models/Organization.js')).default;
+const Subscription = (await import('../models/Subscription.js')).default;
+const Plan = (await import('../models/Plan.js')).default;
 const TEST_ORG = '650000000000000000000001';
+let reportsEnabled = true;
 const queryDoc = (value) => {
   const q = { select() { return q; }, then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); } };
   return q;
 };
 User.findById = (id) => queryDoc({ _id: id, name: String(id), email: `${id}@test`, role: String(id) === 'a' ? 'admin' : String(id), active: true, organization: TEST_ORG });
 Organization.findById = (id) => queryDoc(String(id) === TEST_ORG ? { _id: TEST_ORG, name: 'Test tenant', slug: 'test-tenant', status: 'active', subscriptionExpiresAt: new Date(Date.now() + 365 * 86400000) } : null);
+Subscription.findOne = () => queryDoc({ plan: 'test-plan' });
+Plan.findById = () => queryDoc({ enabled: true, features: { reports: reportsEnabled } });
 
 const { default: agentRoutes } = await import('../routes/agent.routes.js');
 const { default: alertRoutes } = await import('../routes/alert.routes.js');
@@ -224,6 +229,14 @@ test('reports: json, csv (Excel-safe) and pdf for all three types', async () => 
     assert.ok(buf.length > 2000, `${type} pdf too small`);
     if (process.env.SAVE_PDF) (await import('node:fs')).writeFileSync(`${process.env.SAVE_PDF}/${type}.pdf`, buf);
   }
+});
+
+test('report-plan feature controls downloadable company reports server-side', async () => {
+  reportsEnabled = false;
+  const denied = await call('GET', '/api/reports/risk?format=json', { role: 'viewer' });
+  assert.equal(denied.status, 403);
+  reportsEnabled = true;
+  assert.equal((await call('GET', '/api/reports/risk?format=json', { role: 'viewer' })).status, 200);
 });
 
 test('tenant-specific badge actions stay paused until integrations have tenant-scoped configuration', async () => {
