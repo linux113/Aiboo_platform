@@ -12,7 +12,7 @@ import { getSubscriptionAccess } from './services/subscriptionAccess.service.js'
 
 const PREFIX = 'expiry-test-';
 const usage = `Usage (LOCAL disposable MongoDB only):
-  node expiry-test-fixture.js create [windows|linux]
+  node expiry-test-fixture.js create [windows|linux] [endpointId]
   node expiry-test-fixture.js status <organizationId>
   node expiry-test-fixture.js grace <organizationId>
   node expiry-test-fixture.js expired <organizationId>
@@ -57,7 +57,7 @@ async function findTestRecords(value) {
   return { organization, subscription };
 }
 
-async function createFixture(platform = 'windows') {
+async function createFixture(platform = 'windows', requestedEndpointId = '') {
   const os = String(platform || 'windows').toLowerCase();
   if (!['windows', 'linux'].includes(os)) throw new Error('Agent platform must be windows or linux.');
   const plan = await Plan.findOne({ code: 'business', enabled: true });
@@ -65,6 +65,8 @@ async function createFixture(platform = 'windows') {
 
   const suffix = crypto.randomBytes(5).toString('hex');
   const now = new Date();
+  const endpointId = String(requestedEndpointId || `expiry-test-${suffix}`).trim();
+  if (!/^[a-zA-Z0-9_.:@-]{1,160}$/.test(endpointId)) throw new Error('Endpoint ID must use letters, numbers, dot, underscore, colon, at-sign, or hyphen (max 160 characters).');
   const organization = await Organization.create({
     name: `AiBoO Expiry Test ${suffix}`,
     slug: `${PREFIX}${suffix}`,
@@ -76,7 +78,6 @@ async function createFixture(platform = 'windows') {
   let subscription;
   let credential;
   const temporaryPassword = generatePassword();
-  const endpointId = `expiry-test-${suffix}`;
   try {
     owner = await User.create({
       name: `Expiry Test Owner ${suffix}`,
@@ -179,7 +180,7 @@ async function cleanup(value) {
 }
 
 async function main() {
-  const [command, argument] = process.argv.slice(2);
+  const [command, argument, endpointId] = process.argv.slice(2);
   if (!command || command === '--help' || command === '-h') {
     console.log(usage);
     return;
@@ -187,7 +188,7 @@ async function main() {
   const uri = assertTestDatabase();
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
   let result;
-  if (command === 'create') result = await createFixture(argument || 'windows');
+  if (command === 'create') result = await createFixture(argument || 'windows', endpointId || '');
   else if (command === 'status') result = await showStatus(argument);
   else if (command === 'grace' || command === 'expired' || command === 'restore') result = await setStage(argument, command);
   else if (command === 'cleanup') result = await cleanup(argument);
