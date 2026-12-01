@@ -8,11 +8,9 @@ Company admins can issue one credential per endpoint from **Endpoints → Enroll
 2. Enter the endpoint ID, platform, and optional label, then choose **Issue key**.
 3. Copy the one-time key. It is not stored as plaintext and cannot be shown again. Store it only in the endpoint's local agent configuration; do not include it in a command, ticket, screenshot, or chat.
 4. Enter the backend's plain-HTTP address in the enrollment panel's **Server address** field.
-5. Use the displayed setup command on the endpoint:
-   - **Windows:** run `configure.ps1 -EndpointName "<endpoint-id>"` from the extracted agent installer folder. Paste the key at the hidden prompt.
-   - **Linux:** from the extracted `linux-agent` folder, run the displayed `install.sh` command. Paste the key at the hidden prompt.
+5. Configure the endpoint with the displayed backend URL and the one-time endpoint credential. Keep the credential out of command-line arguments and screenshots; paste it only into the local agent configuration prompt or file.
 
-The endpoint ID must match the value issued in the dashboard. Linux passes it through `--name`; Windows passes it to `configure.ps1 -EndpointName`. The endpoint configuration contains the key and should remain readable only by the local account that runs the agent.
+The endpoint ID must match the value issued in the dashboard. In the current Windows installer, `configure.ps1` does not declare an `-EndpointName` parameter: after its interactive setup, set `endpoint_name` in the local `config.ini` to the issued endpoint ID. Linux passes its endpoint ID through `--name`. The endpoint configuration contains the credential and should remain readable only by the local account that runs the agent.
 
 ## License behavior and grace period
 
