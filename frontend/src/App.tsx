@@ -308,6 +308,19 @@ export default function App() {
     return () => { current = false; };
   }, [token, billingCheckAttempt]);
 
+  // Refresh entitlements while a workspace remains open so the UI transitions
+  // into read-only grace and then renewal-only access without requiring relogin.
+  useEffect(() => {
+    if (!token) return;
+    const interval = window.setInterval(() => {
+      api.get("/billing").then((res) => {
+        setBillingSummary(res.data);
+        if (res.data?.access === false && !res.data?.isLegacy) setBillingOpen(true);
+      }).catch(() => { /* preserve the last verified view; backend still enforces access */ });
+    }, 30_000);
+    return () => window.clearInterval(interval);
+  }, [token]);
+
   // ---- Main effect: socket + initial fetch ----
   useEffect(() => {
     if (!token || !workspaceAccess) return;
@@ -622,6 +635,18 @@ export default function App() {
         <button onClick={() => setBillingCheckAttempt((attempt) => attempt + 1)} className="rounded-lg bg-cyan-400 px-4 py-2 font-semibold text-slate-950">Retry</button>
         <button onClick={handleLogout} className="rounded-lg border border-slate-600 px-4 py-2">Sign out</button>
       </div>
+    </div>
+  );
+  if (billingSummary.access === false && !billingSummary.isLegacy) return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#020617] px-6 text-center text-slate-200">
+      <p className="text-[10px] uppercase tracking-[0.2em] text-amber-300">Workspace access restricted</p>
+      <h1 className="text-2xl font-semibold">Renewal required</h1>
+      <p className="max-w-lg text-sm text-slate-400">The 3-day read-only grace period has ended, or the workspace was suspended. Dashboard data and agent work are restricted; billing remains available to restore access where eligible.</p>
+      <div className="flex gap-3">
+        <button onClick={() => setBillingOpen(true)} className="rounded-lg bg-cyan-400 px-4 py-2 font-semibold text-slate-950">Open Billing</button>
+        <button onClick={handleLogout} className="rounded-lg border border-slate-600 px-4 py-2">Sign out</button>
+      </div>
+      {billingOpen && <BillingModule onClose={() => setBillingOpen(false)} onSignOut={handleLogout} isAdmin={String(userRole).toLowerCase() === "admin"} onUpdated={setBillingSummary} />}
     </div>
   );
 
