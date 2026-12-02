@@ -50,8 +50,10 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 403 && error.response?.data?.mustChangePassword) {
+      const alreadyRequired = localStorage.getItem("aiboo_must_change_pw") === "1";
       localStorage.setItem("aiboo_must_change_pw", "1");
-      window.location.reload();
+      // Avoid repeated reloads while the temporary-password screen is open.
+      if (!alreadyRequired) window.location.reload();
     }
     if (error.response?.status === 401) {
       logger.warn("401 Unauthorized — redirecting to login");
