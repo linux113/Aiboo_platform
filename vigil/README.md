@@ -15,22 +15,35 @@ The attached PRD's full Phase 1 includes secure camera onboarding; resilient str
 
 Do not deploy this service against production cameras until privacy permission, signage, retention policy, credential handling, detector/model licensing, and security review are approved. RTSP URLs and credentials must never appear in logs or API responses. The PRD's performance figures are targets, not measured guarantees. YOLO/Ultralytics licensing requires a decision; the detector should remain pluggable and must not silently bundle a model with unresolved licensing.
 
-## Milestone sequence
+## Milestones
 
-- **M0 — validate environment:** confirm camera sample, stream codecs/resolution, available CPU/GPU, target inference rate, licensing choice, retention, and AiBoO event contract. Benchmark before promising capacity.
-- **M1 — deterministic domain core (started here):** validated normalized polygons, operating-hours schedules, dwell/cooldown rule evaluation, and stable event envelope. Pure Python and unit-testable without camera hardware.
-- **M2 — persistence and tenant API:** camera/site/zone/rule/schedule/event/incident models; encrypted stream credentials; RBAC/audit; migrations; retention jobs.
+- **M0 — validate environment:** confirm authorized camera sample, stream codecs/resolution, available CPU/GPU, target inference rate, detector licensing, retention, and AiBoO event contract. Benchmark before promising capacity.
+- **M1 — deterministic domain core:** normalized polygon geometry, operating-hours schedules, dwell/cooldown rule evaluation, and identity-free event envelope. Implemented and unit-tested.
+- **M2 — management API and persistence (started):** tenant-scoped SQLAlchemy models for sites, cameras, schedules, zones, rules, security events, incidents and audit entries; AiBoO JWT verification, per-request entitlement/read-only checks, Fernet-encrypted camera URL storage, and tenant-filtered management endpoints. Sites/cameras/schedules/zones/rules have create/list workflows; cameras, schedules, zones and rules can be updated, cameras/zones/rules deleted; event dispositions and incident status/classification updates are available. Alembic baseline and isolated local Compose skeleton included. Still pending: exercise against actual PostgreSQL/Redis, add event-ingest/incident creation workers, and build the operator web UI.
 - **M3 — camera pipeline:** isolated RTSP workers, reconnect/health, frame sampler, licensed detector adapter, per-camera tracker, rule engine integration.
 - **M4 — evidence and operators:** rolling segment recorder, snapshot/clip evidence, browser playback via MediaMTX/WebRTC or HLS, alert classification, incidents/timeline, health dashboard.
 - **M5 — AiBoO outbound integration:** authenticated, tenant/site-bound event delivery with idempotency, retries, replay/dead-letter handling, and integration tests. Correlation logic remains later scope.
 - **M6 — staged acceptance:** authorized test cameras only; validate latency, false alerts, low light, disconnect/reconnect, retention/purge, access controls, audit, and failure recovery before production.
 
-## Current implementation
+## M2 local setup
 
-`core/zones.py`, `core/rules.py`, and `core/events.py` provide M1 primitives only. They do **not** open RTSP streams, run an object detector, persist records, record video, host a dashboard, or send events into AiBoO. Those are subsequent milestones, not implied complete by these core tests.
+1. Copy `.env.example` to `.env` and set private values. `AIBOO_JWT_SECRET` must match the AiBoO backend JWT signing secret; `AIBOO_API_URL` must resolve from the VIGIL container and point to AiBoO's `/api` endpoint. Generate a Fernet key for `VIGIL_CREDENTIAL_KEY`. Never commit `.env` or put it in chat.
+2. Start only the isolated VIGIL services: `docker compose up --build -d` from this directory. The API binds to host loopback port 5055; PostgreSQL and Redis are private to the Compose network. Configure a trusted local reverse proxy if browser access is needed; do not expose database/Redis ports.
+3. Readiness: `curl http://127.0.0.1:5055/health/ready`. This confirms only service dependencies; it does not prove production hardening.
+4. Apply schema changes with `docker compose exec vigil-api alembic upgrade head` (also run automatically at API container startup).
+5. API routes are under `/api/v1`; all tenant data uses the authenticated AiBoO organization claim. `POST/PATCH/DELETE` routes check AiBoO entitlement and reject writes during grace; all requests fail closed if AiBoO billing cannot be verified. Viewers are read-only. Camera URLs are Fernet-encrypted and never returned by management routes.
+
+The current implementation is an API/data foundation only. It does **not** open RTSP streams, run a detector, persist live events from a pipeline, record evidence, provide a dashboard, or yet send events to AiBoO. Do not call it camera-ready or deploy it to production.
 
 Run the pure domain tests from the repository root:
 
 ```bash
-python -m unittest discover -s vigil/tests -v
+python -m unittest discover -s vigil/tests -p 'test_domain.py' -v
+```
+
+Run the full VIGIL test suite (includes API tests) from the repository root after installing development requirements:
+
+```bash
+python -m pip install -r vigil/requirements-dev.txt
+PYTHONPATH=. pytest -q vigil/tests
 ```

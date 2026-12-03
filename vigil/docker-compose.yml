@@ -1,0 +1,58 @@
+services:
+  vigil-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POSTGRES_DB: ${VIGIL_POSTGRES_DB:?set in vigil/.env}
+      POSTGRES_USER: ${VIGIL_POSTGRES_USER:?set in vigil/.env}
+      POSTGRES_PASSWORD: ${VIGIL_POSTGRES_PASSWORD:?set in vigil/.env}
+    volumes:
+      - vigil_pg_data:/var/lib/postgresql/data
+    networks: [vigil-internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  vigil-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1000"]
+    volumes:
+      - vigil_redis_data:/data
+    networks: [vigil-internal]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  vigil-api:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      VIGIL_DATABASE_URL: postgresql+psycopg://${VIGIL_POSTGRES_USER}:${VIGIL_POSTGRES_PASSWORD}@vigil-postgres:5432/${VIGIL_POSTGRES_DB}
+      VIGIL_REDIS_URL: redis://vigil-redis:6379/0
+    ports:
+      - "127.0.0.1:5055:5055"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      vigil-postgres:
+        condition: service_healthy
+      vigil-redis:
+        condition: service_healthy
+    networks: [vigil-internal, vigil-egress]
+
+volumes:
+  vigil_pg_data:
+  vigil_redis_data:
+
+networks:
+  vigil-internal:
+    internal: true
+  vigil-egress:
+    driver: bridge

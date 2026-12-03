@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from starlette.requests import Request
+import pytest
+import vigil.api.security as security
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from vigil.api import main, models
+from vigil.api.db import Base, get_db
+from vigil.api.security import Principal, read_access_dependency, write_access_dependency
+
+
+class TestVigilManagementAPI:
+    def setup_method(self):
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(self.engine)
+        self.Session = sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False)
+        self.tenant = Principal("u-1", "tenant-A", "admin", "a@example.invalid")
+        self.encrypt_patch = patch.object(main, "encrypt_stream_url", side_effect=lambda raw: "ciphertext:" + raw[::-1])
+        self.encrypt_patch.start()
+
+        def db_override():
+            db = self.Session()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        main.app.dependency_overrides[get_db] = db_override
+        main.app.dependency_overrides[read_access_dependency] = lambda: self.tenant
+        main.app.dependency_overrides[write_access_dependency] = lambda: self.tenant
+        self.client = TestClient(main.app)
+
+    def teardown_method(self):
+        self.client.close()
+        self.encrypt_patch.stop()
+        main.app.dependency_overrides.clear()
+        Base.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def test_tenant_scoped_sites_and_encrypted_camera_streams(self):
+        site_res = self.client.post("/api/v1/sites", json={"name": "Test site", "timezone_name": "Asia/Kolkata"})
+        assert site_res.status_code == 201, site_res.text
+        site_id = site_res.json()["id"]
+        camera_res = self.client.post("/api/v1/cameras", json={
+            "site_id": site_id, "name": "Front gate",
+            "main_stream_url": "rtsp://camera.local:554/main?user=x&password=secret",
+            "sub_stream_url": "rtsp://camera.local:554/sub", "inference_fps": 5,
+        })
+        assert camera_res.status_code == 201, camera_res.text
+        body = camera_res.json()
+        assert body["main_stream_configured"] is True
+        assert body["sub_stream_configured"] is True
+        assert "password" not in camera_res.text
+        assert "camera.local" not in camera_res.text
+        with self.Session() as db:
+            camera = db.query(models.Camera).filter_by(id=body["id"]).one()
+            assert camera.main_stream_ciphertext.startswith("ciphertext:")
+            assert "camera.local" not in camera.main_stream_ciphertext
+            db.add(models.Site(tenant_id="tenant-B", name="Other tenant site", timezone_name="UTC"))
+            db.commit()
+        sites = self.client.get("/api/v1/sites").json()
+        assert [item["name"] for item in sites] == ["Test site"]
+        cameras = self.client.get("/api/v1/cameras").json()
+        assert [item["name"] for item in cameras] == ["Front gate"]
+
+    def test_invalid_stream_url_validation_never_echoes_credentials(self):
+        response = self.client.post("/api/v1/cameras", json={
+            "site_id": "site-does-not-matter", "name": "Camera secret",
+            "main_stream_url": "http://user:super-secret@camera.local/stream",
+        })
+        assert response.status_code == 422
+        assert "super-secret" not in response.text
+        assert "camera.local" not in response.text
+
+    def test_zone_geometry_and_ten_zone_limit(self):
+        site = self.client.post("/api/v1/sites", json={"name": "Site one", "timezone_name": "UTC"}).json()
+        camera = self.client.post("/api/v1/cameras", json={
+            "site_id": site["id"], "name": "Camera one", "main_stream_url": "rtsp://cam.local/main"
+        }).json()
+        for idx in range(10):
+            res = self.client.post("/api/v1/zones", json={
+                "camera_id": camera["id"], "name": f"Zone {idx}",
+                "polygon": [[.1, .1], [.9, .1], [.9, .9], [.1, .9]],
+            })
+            assert res.status_code == 201, res.text
+        over_limit = self.client.post("/api/v1/zones", json={
+            "camera_id": camera["id"], "name": "Zone 11",
+            "polygon": [[.2, .2], [.8, .2], [.8, .8]],
+        })
+        assert over_limit.status_code == 409
+        malformed = self.client.post("/api/v1/zones", json={
+            "camera_id": camera["id"], "name": "Bad zone",
+            "polygon": [[0, 0], [1, 1], [0, 1], [1, 0]],
+        })
+        assert malformed.status_code == 422
+        edited = self.client.patch(f"/api/v1/zones/{res.json()['id']}", json={"sensitivity": "high"})
+        assert edited.status_code == 200 and edited.json()["sensitivity"] == "high"
+
+    def test_schedule_and_outside_hours_rule_validate_relationships(self):
+        site = self.client.post("/api/v1/sites", json={"name": "Site one", "timezone_name": "Asia/Kolkata"}).json()
+        camera = self.client.post("/api/v1/cameras", json={
+            "site_id": site["id"], "name": "Camera one", "main_stream_url": "rtsp://cam.local/main"
+        }).json()
+        zone = self.client.post("/api/v1/zones", json={
+            "camera_id": camera["id"], "name": "Loading bay",
+            "polygon": [[.1, .1], [.9, .1], [.9, .9], [.1, .9]],
+        }).json()
+        schedule_res = self.client.post("/api/v1/schedules", json={
+            "site_id": site["id"], "name": "Office hours", "timezone_name": "Asia/Kolkata",
+            "windows": [{"day": "mon", "start": "09:00", "end": "17:00"}],
+        })
+        assert schedule_res.status_code == 201, schedule_res.text
+        schedule = schedule_res.json()
+        rule_res = self.client.post("/api/v1/rules", json={
+            "zone_id": zone["id"], "schedule_id": schedule["id"], "name": "After hours",
+            "mode": "restricted_outside_hours", "classes": ["person", "car"],
+        })
+        assert rule_res.status_code == 201, rule_res.text
+        edited_rule = self.client.patch(f"/api/v1/rules/{rule_res.json()['id']}", json={"dwell_seconds": 2.5})
+        assert edited_rule.status_code == 200 and edited_rule.json()["dwell_seconds"] == 2.5
+        bad_schedule = self.client.post("/api/v1/schedules", json={
+            "site_id": site["id"], "name": "Bad hours", "timezone_name": "UTC", "windows": [],
+        })
+        assert bad_schedule.status_code == 422
+
+    def test_event_disposition_and_audit_are_tenant_scoped(self):
+        with self.Session() as db:
+            db.add(models.SecurityEvent(
+                tenant_id="tenant-A", event_id="evt-A", site_id="site-A", camera_id="camera-A",
+                zone_id="zone-A", event_type="restricted_zone_entry", severity="high",
+                occurred_at=datetime.now(timezone.utc), payload={"event_id": "evt-A", "test": True},
+            ))
+            db.add(models.SecurityEvent(
+                tenant_id="tenant-B", event_id="evt-B", site_id="site-B", camera_id="camera-B",
+                zone_id="zone-B", event_type="restricted_zone_entry", severity="high",
+                occurred_at=datetime.now(timezone.utc), payload={"event_id": "evt-B"},
+            ))
+            db.commit()
+        response = self.client.patch("/api/v1/events/evt-A", json={
+            "acknowledged": True, "classification": "genuine", "note": "Reviewed in test",
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["acknowledged"] is True
+        assert self.client.patch("/api/v1/events/evt-B", json={"acknowledged": True}).status_code == 404
+        listing = self.client.get("/api/v1/events").json()
+        assert [item["event_id"] for item in listing] == ["evt-A"]
+        audit = self.client.get("/api/v1/audit").json()
+        assert any(item["action"] == "event.disposition_updated" for item in audit)
+
+    def test_viewer_cannot_write(self, monkeypatch):
+        viewer = Principal("u-view", "tenant-A", "viewer")
+        monkeypatch.setattr(security, "_decode_token", lambda _authorization: viewer)
+        async def entitlement_must_not_be_reached(_principal, write):
+            raise AssertionError("viewer must be rejected before billing lookup")
+        monkeypatch.setattr(security, "verify_entitlement", entitlement_must_not_be_reached)
+        dependency = security.require_access(write=True)
+        request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(dependency(request=request, authorization="Bearer test"))
+        assert error.value.status_code == 403
+
+    def test_grace_allows_reads_but_denies_writes(self, monkeypatch):
+        monkeypatch.setattr(security, "settings", replace(security.settings, aiboo_api_url="http://aiboo/api"))
+
+        class Reply:
+            def raise_for_status(self):
+                return None
+            def json(self):
+                return {"organization": {"id": "tenant-A"}, "access": True,
+                        "accessState": "grace", "readOnly": True}
+
+        class Client:
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *_args):
+                return None
+            async def get(self, url, headers):
+                assert url == "http://aiboo/api/billing"
+                assert headers["Authorization"] == "Bearer local-test-token"
+                return Reply()
+
+        monkeypatch.setattr(security.httpx, "AsyncClient", lambda **_kwargs: Client())
+        principal = Principal("u-1", "tenant-A", "admin", token="local-test-token")
+        asyncio.run(security.verify_entitlement(principal, write=False))
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(security.verify_entitlement(principal, write=True))
+        assert error.value.status_code == 403
