@@ -105,6 +105,7 @@ class SecurityEvent(TenantRow):
     payload: Mapped[dict] = mapped_column(JSON_VALUE, nullable=False)
     delivery_state: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
     delivery_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_delivery_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     last_delivery_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 

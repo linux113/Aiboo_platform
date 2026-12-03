@@ -34,6 +34,7 @@ import userRoutes from './routes/user.routes.js';
 import billingRoutes from './routes/billing.routes.js';
 import platformRoutes from './routes/platform.routes.js';
 import agentCredentialRoutes from './routes/agentCredential.routes.js';
+import vigilInternalRoutes from './routes/vigilInternal.routes.js';
 import { initPseudoLock } from './services/pseudolock.service.js';
 
 // ❌ Outbound WebSocket import removed – agents push via HTTP.
@@ -108,6 +109,7 @@ app.use('/api/users', authLimiter, userRoutes);          // Company-scoped admin
 app.use('/api/billing', apiLimiter, billingRoutes);      // Workspace subscriptions and Razorpay payment
 app.use('/api/platform', apiLimiter, platformRoutes);    // Super Admin-only platform controls
 app.use('/api/agent-credentials', apiLimiter, agentCredentialRoutes); // Admin-only one-time endpoint keys
+app.use('/api/internal/vigil', agentLimiter, vigilInternalRoutes); // Private VIGIL service integration; API-key only
 app.use('/api/agent', agentLimiter, agentRoutes);
 
 // ---- 404 & error handling ----

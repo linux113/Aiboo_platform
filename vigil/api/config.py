@@ -12,6 +12,11 @@ class Settings:
     jwt_algorithm: str = os.getenv("AIBOO_JWT_ALGORITHM", "HS256")
     aiboo_api_url: str = os.getenv("AIBOO_API_URL", "")
     credential_encryption_key: str = os.getenv("VIGIL_CREDENTIAL_KEY", "")
+    aiboo_internal_api_url: str = os.getenv("VIGIL_AIBOO_INTERNAL_API_URL", "")
+    aiboo_internal_api_key: str = os.getenv("VIGIL_AIBOO_INTERNAL_API_KEY", "")
+    onnx_model_path: str = os.getenv("VIGIL_ONNX_MODEL_PATH", "")
+    onnx_class_names_json: str = os.getenv("VIGIL_ONNX_CLASS_NAMES", "")
+    worker_enabled: bool = os.getenv("VIGIL_WORKER_ENABLED", "false").lower() == "true"
     environment: str = os.getenv("VIGIL_ENV", "development")
     cors_origins: tuple[str, ...] = tuple(
         value.strip() for value in os.getenv("VIGIL_CORS_ORIGINS", "").split(",") if value.strip()

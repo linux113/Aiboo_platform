@@ -47,6 +47,18 @@ services:
         condition: service_healthy
     networks: [vigil-internal, vigil-egress]
 
+  vigil-aiboo-dispatcher:
+    build: .
+    restart: unless-stopped
+    command: ["python", "-m", "vigil.engine.aiboo_delivery"]
+    env_file: .env
+    environment:
+      VIGIL_DATABASE_URL: postgresql+psycopg://${VIGIL_POSTGRES_USER}:${VIGIL_POSTGRES_PASSWORD}@vigil-postgres:5432/${VIGIL_POSTGRES_DB}
+    depends_on:
+      vigil-postgres:
+        condition: service_healthy
+    networks: [vigil-internal, vigil-egress]
+
 volumes:
   vigil_pg_data:
   vigil_redis_data:

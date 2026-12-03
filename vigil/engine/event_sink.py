@@ -102,6 +102,7 @@ class SqlRedisEventSink:
             })
             row.delivery_state = "queued"
             row.delivery_attempts += 1
+            row.next_delivery_at = datetime.now(timezone.utc)
             row.last_delivery_error = None
             session.commit()
             return True

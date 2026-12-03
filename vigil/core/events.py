@@ -38,7 +38,10 @@ def build_zone_entry_event(*, tenant_id: str, site_id: str, camera_id: str,
     for key in ("snapshot_key", "clip_key"):
         value = (evidence or {}).get(key)
         if value is not None:
-            if not isinstance(value, str) or value.startswith(("http://", "https://", "/")) or ".." in value.split("/"):
+            if (not isinstance(value, str) or len(value) > 512
+                    or value.startswith(("http://", "https://", "/", "\\\\"))
+                    or "\\" in value or ".." in value.split("/")
+                    or any(ord(char) < 32 for char in value)):
                 raise ValueError("evidence references must be safe relative storage keys")
             safe_evidence[key] = value
     now = server_time or datetime.now(timezone.utc)

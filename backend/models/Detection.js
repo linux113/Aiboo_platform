@@ -3,6 +3,8 @@ import mongoose from 'mongoose';
 const detectionSchema = new mongoose.Schema(
   {
     organization: { type: mongoose.Schema.Types.ObjectId, ref: 'Organization', default: null, index: true },
+    // Idempotency key for authenticated VIGIL event ingestion.
+    vigilEventId: { type: String, default: undefined, unique: true, sparse: true },
     cameraId: { type: mongoose.Schema.Types.Mixed, required: true }, // ObjectId for DB cameras, string for CV-only (webcam)
     cameraName: { type: String },
     location: { type: String },
