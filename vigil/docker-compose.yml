@@ -54,9 +54,33 @@ services:
     env_file: .env
     environment:
       VIGIL_DATABASE_URL: postgresql+psycopg://${VIGIL_POSTGRES_USER}:${VIGIL_POSTGRES_PASSWORD}@vigil-postgres:5432/${VIGIL_POSTGRES_DB}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       vigil-postgres:
         condition: service_healthy
+    networks: [vigil-internal, vigil-egress]
+
+  # Explicit opt-in only: no model weights are bundled and workers stay off by default.
+  vigil-camera-workers:
+    build:
+      context: .
+      dockerfile: Dockerfile.camera
+    profiles: ["camera-workers"]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      VIGIL_DATABASE_URL: postgresql+psycopg://${VIGIL_POSTGRES_USER}:${VIGIL_POSTGRES_PASSWORD}@vigil-postgres:5432/${VIGIL_POSTGRES_DB}
+      VIGIL_REDIS_URL: redis://vigil-redis:6379/0
+    volumes:
+      - ${VIGIL_MODEL_DIR:-./models}:/models:ro
+    depends_on:
+      vigil-postgres:
+        condition: service_healthy
+      vigil-redis:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks: [vigil-internal, vigil-egress]
 
 volumes:

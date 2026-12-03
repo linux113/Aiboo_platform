@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from vigil.core.rules import TrackObservation, ZoneRule, ZoneRuleEngine
-from .interfaces import Detector, EventSink, FrameSource
+from .interfaces import Detector, EventSink, Frame, FrameSource
 from .tracker import ObjectTracker
 
 log = logging.getLogger("vigil.camera_worker")
@@ -48,6 +48,8 @@ class CameraWorker:
     def __init__(self, config: CameraRuntime, source: FrameSource, detector: Detector,
                  sink: EventSink, *, entitlement_active: Callable[[str], bool],
                  on_frame: Callable[[datetime, float], None] | None = None,
+                 on_health_frame: Callable[[Frame], None] | None = None,
+                 on_status: Callable[[str], None] | None = None,
                  tracker: ObjectTracker | None = None,
                  rule_engine: ZoneRuleEngine | None = None):
         if entitlement_active is None:
@@ -58,6 +60,8 @@ class CameraWorker:
         self.sink = sink
         self.entitlement_active = entitlement_active
         self.on_frame = on_frame
+        self.on_health_frame = on_health_frame
+        self.on_status = on_status
         self.tracker = tracker or ObjectTracker()
         self.rule_engine = rule_engine or ZoneRuleEngine()
         self._stop = threading.Event()
@@ -97,6 +101,10 @@ class CameraWorker:
                     emitted.append(event)
         if self.on_frame:
             self.on_frame(frame.captured_at, float(len(detections)))
+        if self.on_health_frame:
+            self.on_health_frame(frame)
+        if self.on_status:
+            self.on_status("online")
         return emitted
 
     def run_once(self) -> str:
@@ -106,14 +114,22 @@ class CameraWorker:
         can accidentally leak through a supervisor log.
         """
         if not self._check_entitlement(force=True):
+            if self.on_status:
+                self.on_status("paused")
             return "entitlement_inactive"
+        if self.on_status:
+            self.on_status("connecting")
         try:
             opened = self.source.open(self.config.stream_url, self.config.transport)
         except Exception:
             log.warning("Camera source initialization failed camera_id=%s", self.config.camera_id)
+            if self.on_status:
+                self.on_status("error")
             return "source_error"
         if not opened:
             self.source.close()
+            if self.on_status:
+                self.on_status("offline")
             return "stream_unavailable"
         interval = 1.0 / self.config.inference_fps
         last_processed = 0.0
@@ -121,9 +137,13 @@ class CameraWorker:
             while not self._stop.is_set():
                 # Check access continuously; grace remains entitled to monitoring.
                 if not self._check_entitlement():
+                    if self.on_status:
+                        self.on_status("paused")
                     return "entitlement_inactive"
                 frame = self.source.read()
                 if frame is None:
+                    if self.on_status:
+                        self.on_status("offline")
                     return "stream_lost"
                 now = time.monotonic()
                 if now - last_processed < interval:
@@ -135,6 +155,8 @@ class CameraWorker:
                     log.exception("Camera frame processing failed camera_id=%s", self.config.camera_id)
         finally:
             self.source.close()
+        if self.on_status:
+            self.on_status("offline")
         return "stopped"
 
     def run_forever(self, *, base_delay: float = 1.0, max_delay: float = 30.0) -> None:
