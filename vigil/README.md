@@ -20,7 +20,7 @@ Do not deploy this service against production cameras until privacy permission, 
 - **M0 — validate environment:** confirm authorized camera sample, stream codecs/resolution, available CPU/GPU, target inference rate, detector licensing, retention, and AiBoO event contract. Benchmark before promising capacity.
 - **M1 — deterministic domain core:** normalized polygon geometry, operating-hours schedules, dwell/cooldown rule evaluation, and identity-free event envelope. Implemented and unit-tested.
 - **M2 — management API and persistence (started):** tenant-scoped SQLAlchemy models for sites, cameras, schedules, zones, rules, security events, incidents and audit entries; AiBoO JWT verification, per-request entitlement/read-only checks, Fernet-encrypted camera URL storage, and tenant-filtered management endpoints. Sites/cameras/schedules/zones/rules have create/list workflows; cameras, schedules, zones and rules can be updated, cameras/zones/rules deleted; event dispositions and incident status/classification updates are available. Alembic baseline and isolated local Compose skeleton included. Still pending: exercise against actual PostgreSQL/Redis, add event-ingest/incident creation workers, and build the operator web UI.
-- **M3 — camera pipeline:** isolated RTSP workers, reconnect/health, frame sampler, licensed detector adapter, per-camera tracker, rule engine integration.
+- **M3 — camera pipeline (partial):** implemented optional OpenCV RTSP source, a per-camera worker with entitlement fail-closed checks and bounded reconnect, ephemeral per-camera IoU tracker, pluggable detector contract, and an ONNX adapter for an explicitly specified N×6 output. Zone-rule events persist with incident grouping and a Redis Stream outbox that can retry pending entries. Not yet implemented: a supervised process-per-camera manager/config loader, model package/benchmark, camera health persistence, or a verified RTSP run. Model weights are not bundled; licensing and the actual model output must be reviewed before use.
 - **M4 — evidence and operators:** rolling segment recorder, snapshot/clip evidence, browser playback via MediaMTX/WebRTC or HLS, alert classification, incidents/timeline, health dashboard.
 - **M5 — AiBoO outbound integration:** authenticated, tenant/site-bound event delivery with idempotency, retries, replay/dead-letter handling, and integration tests. Correlation logic remains later scope.
 - **M6 — staged acceptance:** authorized test cameras only; validate latency, false alerts, low light, disconnect/reconnect, retention/purge, access controls, audit, and failure recovery before production.
@@ -33,7 +33,15 @@ Do not deploy this service against production cameras until privacy permission, 
 4. Apply schema changes with `docker compose exec vigil-api alembic upgrade head` (also run automatically at API container startup).
 5. API routes are under `/api/v1`; all tenant data uses the authenticated AiBoO organization claim. `POST/PATCH/DELETE` routes check AiBoO entitlement and reject writes during grace; all requests fail closed if AiBoO billing cannot be verified. Viewers are read-only. Camera URLs are Fernet-encrypted and never returned by management routes.
 
-The current implementation is an API/data foundation only. It does **not** open RTSP streams, run a detector, persist live events from a pipeline, record evidence, provide a dashboard, or yet send events to AiBoO. Do not call it camera-ready or deploy it to production.
+The current code includes an optional RTSP capture adapter and testable processing primitives, but there is no supervised service that loads tenant camera configs, selects a reviewed detector, starts camera workers, or routes production frames through them. It has no evidence recording or operator dashboard, and the Redis outbox has no AiBoO delivery consumer yet. No real RTSP/model run has been performed; do not call it camera-ready or deploy it to production.
+
+Optional OpenCV/ONNX camera dependencies are separate from the API image:
+
+```bash
+python -m pip install -r vigil/requirements-camera.txt
+```
+
+That installs runtime libraries only; it does not provide detector weights. Bring only a model whose license and N×6 output contract have been reviewed. Do not use customer camera streams until the remaining worker supervision and credential-safe logging review is complete.
 
 Run the pure domain tests from the repository root:
 
