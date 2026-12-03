@@ -68,6 +68,8 @@ router.get('/organizations/:organizationId/access', async (req, res, next) => {
 
 const EVENT_TYPES = new Set(['restricted_zone_entry']);
 const OBJECT_CLASSES = new Set(['person', 'car', 'motorcycle', 'truck', 'bus']);
+const safeText = (value, maxLength) => typeof value === 'string'
+  && value.trim().length > 0 && value.length <= maxLength && !/[\u0000-\u001f\u007f]/.test(value);
 const safeRelativeEvidence = (value) => typeof value === 'string'
   && value.length <= 512 && !value.startsWith('/') && !value.startsWith('\\')
   && !value.includes('\\') && !/[\u0000-\u001f]/.test(value)
@@ -89,14 +91,14 @@ router.post('/events', async (req, res, next) => {
       || event.producer !== 'vigil'
       || !mongoose.Types.ObjectId.isValid(organizationId)
       || typeof eventId !== 'string' || !/^[a-f0-9-]{36}$/i.test(eventId)
-      || ![siteId, cameraId, zoneId, ruleId, reason].every((v) => typeof v === 'string' && v.trim() && v.length <= 500)
+      || ![siteId, cameraId, zoneId, ruleId, reason].every((value) => safeText(value, 500))
+      || typeof occurredAt !== 'string'
       || !EVENT_TYPES.has(eventType)
       || !detectedObject || typeof detectedObject !== 'object' || Array.isArray(detectedObject)
       || !OBJECT_CLASSES.has(detectedObject.class)
-      || typeof detectedObject.temporary_track_id !== 'string' || !detectedObject.temporary_track_id.trim()
-      || detectedObject.temporary_track_id.length > 128
-      || !Number.isFinite(Number(detectedObject.confidence))
-      || Number(detectedObject.confidence) < 0 || Number(detectedObject.confidence) > 1
+      || !safeText(detectedObject.temporary_track_id, 128)
+      || typeof detectedObject.confidence !== 'number' || !Number.isFinite(detectedObject.confidence)
+      || detectedObject.confidence < 0 || detectedObject.confidence > 1
       || !Number.isFinite(Date.parse(occurredAt))
       || event.privacy?.identity_features_used !== false || event.privacy?.cross_camera_tracking !== false) {
       return res.status(400).json({ message: 'Invalid VIGIL event envelope.' });

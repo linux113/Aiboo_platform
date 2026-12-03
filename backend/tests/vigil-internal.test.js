@@ -76,6 +76,12 @@ test('event ingress validates the envelope, writes tenant-scoped detection, and 
       method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': KEY }, body: JSON.stringify(bad),
     });
     assert.equal(rejected.status, 400);
+    const malformedConfidence = event();
+    malformedConfidence.object.confidence = "0.91";
+    const invalid = await fetch(`${base}/events`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': KEY }, body: JSON.stringify(malformedConfidence),
+    });
+    assert.equal(invalid.status, 400);
 
     const response = await fetch(`${base}/events`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': KEY }, body: JSON.stringify(event()),
