@@ -405,6 +405,41 @@ def list_events(limit: int = 100, principal: Principal = ReadAccess, db: Session
              "delivery_state": row.delivery_state} for row in rows]
 
 
+@app.get("/api/v1/deliveries/dead-letter")
+def list_dead_letter_deliveries(limit: int = 100, principal: Principal = ReadAccess,
+                               db: Session = Depends(get_db)):
+    bounded = min(max(limit, 1), 500)
+    rows = db.scalars(select(models.SecurityEvent).where(
+        models.SecurityEvent.tenant_id == principal.tenant_id,
+        models.SecurityEvent.delivery_state == "dead_letter",
+    ).order_by(models.SecurityEvent.updated_at.desc()).limit(bounded)).all()
+    return [{"event_id": row.event_id, "site_id": row.site_id, "camera_id": row.camera_id,
+             "zone_id": row.zone_id, "occurred_at": row.occurred_at,
+             "delivery_attempts": row.delivery_attempts,
+             "last_delivery_error": row.last_delivery_error} for row in rows]
+
+
+@app.post("/api/v1/deliveries/{event_id}/replay")
+def replay_dead_letter_delivery(event_id: str, request: Request,
+                                principal: Principal = WriteAccess, db: Session = Depends(get_db)):
+    row = db.scalar(select(models.SecurityEvent).where(
+        models.SecurityEvent.event_id == event_id,
+        models.SecurityEvent.tenant_id == principal.tenant_id,
+        models.SecurityEvent.delivery_state == "dead_letter",
+    ))
+    if not row:
+        raise HTTPException(status_code=404, detail="Dead-letter event not found in this workspace")
+    previous_attempts = row.delivery_attempts
+    row.delivery_state = "queued"
+    row.delivery_attempts = 0
+    row.next_delivery_at = datetime.now(timezone.utc)
+    row.last_delivery_error = None
+    record_audit(db, principal, request, "delivery.replayed", "event", row.event_id,
+                 {"previous_attempts": previous_attempts})
+    _commit(db)
+    return {"event_id": row.event_id, "delivery_state": row.delivery_state, "replayed": True}
+
+
 @app.get("/api/v1/events/{event_id}/evidence/{kind}")
 def get_event_evidence(event_id: str, kind: str, request: Request,
                        principal: Principal = ReadAccess, db: Session = Depends(get_db)):

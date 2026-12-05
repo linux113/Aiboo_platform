@@ -50,12 +50,14 @@ class AibooEntitlementClient:
 
 class AibooEventDispatcher:
     def __init__(self, session_factory: Callable[[], Session], *, endpoint: str,
-                 api_key: str, client=None, timeout_seconds: float = 5.0):
+                 api_key: str, client=None, timeout_seconds: float = 5.0,
+                 max_delivery_attempts: int = 12):
         if not endpoint or not api_key:
             raise ValueError("AiBoO internal endpoint and API key must be configured")
         self.session_factory = session_factory
         self.endpoint = endpoint.rstrip("/")
         self.api_key = api_key
+        self.max_delivery_attempts = min(max(int(max_delivery_attempts), 1), 100)
         self.client = client or httpx.Client(timeout=timeout_seconds)
         self._owns_client = client is None
 
@@ -92,11 +94,16 @@ class AibooEventDispatcher:
                     delivered += 1
                 except Exception as exc:
                     row.delivery_attempts += 1
-                    delay = min(3600, 5 * (2 ** min(max(row.delivery_attempts - 1, 0), 9)))
-                    row.next_delivery_at = now + timedelta(seconds=delay)
                     error_type = type(exc).__name__
                     row.last_delivery_error = error_type[:64]
-                    log.warning("AiBoO event delivery deferred event_id=%s error_type=%s", event_id, error_type)
+                    if row.delivery_attempts >= self.max_delivery_attempts:
+                        row.delivery_state = "dead_letter"
+                        row.next_delivery_at = None
+                        log.error("AiBoO event moved to dead letter event_id=%s error_type=%s", event_id, error_type)
+                    else:
+                        delay = min(3600, 5 * (2 ** min(max(row.delivery_attempts - 1, 0), 9)))
+                        row.next_delivery_at = now + timedelta(seconds=delay)
+                        log.warning("AiBoO event delivery deferred event_id=%s error_type=%s", event_id, error_type)
             session.commit()
             return delivered
         except Exception:

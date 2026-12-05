@@ -193,6 +193,36 @@ class TestVigilManagementAPI:
                             lambda: Principal("u-B", "tenant-B", "admin"))
         assert self.client.get(f"/api/v1/events/{event_id}/evidence/snapshot").status_code == 404
 
+    def test_dead_letter_replay_is_tenant_scoped_and_audited(self):
+        with self.Session() as db:
+            db.add(models.SecurityEvent(
+                tenant_id="tenant-A", event_id="evt-dead-A", site_id="site-A", camera_id="camera-A",
+                zone_id="zone-A", event_type="restricted_zone_entry", severity="high",
+                occurred_at=datetime.now(timezone.utc), payload={"event_id": "evt-dead-A"},
+                delivery_state="dead_letter", delivery_attempts=12, last_delivery_error="RuntimeError",
+            ))
+            db.add(models.SecurityEvent(
+                tenant_id="tenant-B", event_id="evt-dead-B", site_id="site-B", camera_id="camera-B",
+                zone_id="zone-B", event_type="restricted_zone_entry", severity="high",
+                occurred_at=datetime.now(timezone.utc), payload={"event_id": "evt-dead-B"},
+                delivery_state="dead_letter", delivery_attempts=12,
+            ))
+            db.commit()
+        listed = self.client.get("/api/v1/deliveries/dead-letter").json()
+        assert [item["event_id"] for item in listed] == ["evt-dead-A"]
+        assert listed[0]["delivery_attempts"] == 12
+        assert self.client.post("/api/v1/deliveries/evt-dead-B/replay").status_code == 404
+        replayed = self.client.post("/api/v1/deliveries/evt-dead-A/replay")
+        assert replayed.status_code == 200, replayed.text
+        assert replayed.json()["delivery_state"] == "queued"
+        with self.Session() as db:
+            event = db.query(models.SecurityEvent).filter_by(event_id="evt-dead-A").one()
+            assert event.delivery_attempts == 0
+            assert event.last_delivery_error is None
+            assert event.next_delivery_at is not None
+        audit = self.client.get("/api/v1/audit").json()
+        assert any(item["action"] == "delivery.replayed" for item in audit)
+
     def test_expired_evidence_is_purged_without_deleting_event(self, tmp_path):
         from cryptography.fernet import Fernet
         event_id = "550e8400-e29b-41d4-a716-446655440001"

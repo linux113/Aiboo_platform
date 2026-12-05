@@ -22,10 +22,11 @@ type Incident = {
   classification?: string | null; first_event_at: string; last_event_at: string; note?: string | null;
 };
 type Site = { id: string; name: string; timezone_name: string; enabled: boolean };
+type DeadLetter = { event_id: string; camera_id: string; zone_id: string; delivery_attempts: number; last_delivery_error?: string | null };
 type AuditEntry = { id: string; actor_id: string; action: string; resource_type: string; created_at: string; details?: Record<string, unknown> };
 
-type Dashboard = { cameras: Camera[]; events: Event[]; incidents: Incident[]; sites: Site[]; audit: AuditEntry[] };
-const empty: Dashboard = { cameras: [], events: [], incidents: [], sites: [], audit: [] };
+type Dashboard = { cameras: Camera[]; events: Event[]; incidents: Incident[]; sites: Site[]; audit: AuditEntry[]; deadLetters: DeadLetter[] };
+const empty: Dashboard = { cameras: [], events: [], incidents: [], sites: [], audit: [], deadLetters: [] };
 
 function bearer(): string | undefined {
   const token = getToken();
@@ -54,7 +55,9 @@ export default function VigilOperator() {
   const [mediaKind, setMediaKind] = useState<"snapshot" | "clip" | "">("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const readOnly = roleFromToken() === "viewer";
+  const [busyDelivery, setBusyDelivery] = useState("");
+  const role = roleFromToken();
+  const readOnly = !["admin", "analyst"].includes(role);
   const activeEvent = useMemo(() => data.events.find((event) => event.event_id === selected) || null, [data.events, selected]);
 
   useEffect(() => () => { if (mediaUrl) URL.revokeObjectURL(mediaUrl); }, [mediaUrl]);
@@ -63,12 +66,13 @@ export default function VigilOperator() {
     if (!api || !bearer()) return;
     try {
       const headers = { Authorization: bearer()! };
-      const [cameras, events, incidents, sites, audit] = await Promise.all([
+      const [cameras, events, incidents, sites, audit, deadLetters] = await Promise.all([
         api.get<Camera[]>("/cameras", { headers }), api.get<Event[]>("/events?limit=100", { headers }),
         api.get<Incident[]>("/incidents?limit=100", { headers }), api.get<Site[]>("/sites", { headers }),
         roleFromToken() === "admin" ? api.get<AuditEntry[]>("/audit?limit=20", { headers }) : Promise.resolve({ data: [] as AuditEntry[] }),
+        api.get<DeadLetter[]>("/deliveries/dead-letter?limit=100", { headers }),
       ]);
-      setData({ cameras: cameras.data, events: events.data, incidents: incidents.data, sites: sites.data, audit: audit.data });
+      setData({ cameras: cameras.data, events: events.data, incidents: incidents.data, sites: sites.data, audit: audit.data, deadLetters: deadLetters.data });
       setError("");
       setSelected((current) => current || events.data[0]?.event_id || "");
     } catch (failure: any) {
@@ -111,6 +115,16 @@ export default function VigilOperator() {
       await load();
     } catch { setError("Could not save event disposition."); }
     finally { setBusy(false); }
+  };
+
+  const replayDelivery = async (eventId: string) => {
+    if (!api || readOnly) return;
+    setBusyDelivery(eventId);
+    try {
+      await api.post(`/deliveries/${encodeURIComponent(eventId)}/replay`, {}, { headers: { Authorization: bearer()! } });
+      await load();
+    } catch { setError("Could not replay the event. Check subscription access and delivery configuration."); }
+    finally { setBusyDelivery(""); }
   };
 
   const updateIncident = async (incidentId: string, status: string) => {
@@ -167,6 +181,9 @@ export default function VigilOperator() {
               </div><p className="mt-1 text-[10px] text-slate-500">First {timeLabel(incident.first_event_at)} · Last {timeLabel(incident.last_event_at)}</p>
             </div>)}
           </div>
+          {data.deadLetters.length > 0 && <><h3 className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wider text-amber-300">AiBoO delivery dead letters</h3><div className="max-h-48 space-y-2 overflow-auto">
+            {data.deadLetters.map((item) => <div key={item.event_id} className="rounded-xl border border-amber-900/60 bg-amber-950/20 p-3"><div className="flex items-center justify-between gap-2"><span className="text-[11px]">Event {item.event_id.slice(0, 12)} · {item.delivery_attempts} attempts</span><span className="text-[10px] text-amber-300">{item.last_delivery_error || "Delivery failed"}</span></div><p className="mt-1 text-[10px] text-slate-500">Camera {item.camera_id.slice(0, 10)} · zone {item.zone_id.slice(0, 10)}</p><button onClick={() => void replayDelivery(item.event_id)} disabled={readOnly || busyDelivery === item.event_id} className="mt-2 rounded bg-amber-800/60 px-2 py-1 text-[10px] disabled:opacity-40">{busyDelivery === item.event_id ? "Replaying…" : "Replay delivery"}</button></div>)}
+          </div></>}
           {roleFromToken() === "admin" && <><h3 className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wider text-slate-400">Recent audit trail</h3><div className="max-h-40 overflow-auto rounded-xl border border-slate-800">
             {data.audit.length === 0 && <p className="p-3 text-xs text-slate-500">No audit entries.</p>}
             {data.audit.map((entry) => <div key={entry.id} className="border-b border-slate-800/70 px-3 py-2 last:border-0"><p className="text-[11px] font-medium">{entry.action} · {entry.resource_type}</p><p className="text-[10px] text-slate-500">{timeLabel(entry.created_at)} · actor {entry.actor_id.slice(0, 8)}</p></div>)}

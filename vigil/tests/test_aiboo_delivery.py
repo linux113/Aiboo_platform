@@ -105,6 +105,22 @@ def test_entitlement_adapter_fails_closed_and_only_accepts_explicit_monitoring_p
     assert unavailable("tenant") is False
 
 
+def test_delivery_moves_repeated_failures_to_dead_letter():
+    factory = setup_session()
+    client = FakeClient(503)
+    dispatcher = AibooEventDispatcher(factory, endpoint="http://backend.test/events", api_key="secret",
+                                      client=client, max_delivery_attempts=1)
+
+    assert dispatcher.deliver_batch() == 0
+    session = factory()
+    row = session.query(SecurityEvent).one()
+    assert row.delivery_state == "dead_letter"
+    assert row.delivery_attempts == 1
+    assert row.next_delivery_at is None
+    assert row.last_delivery_error == "RuntimeError"
+    session.close()
+
+
 def test_missing_delivery_credentials_fail_closed():
     try:
         AibooEventDispatcher(setup_session(), endpoint="", api_key="")
