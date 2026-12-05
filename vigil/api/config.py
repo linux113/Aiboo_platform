@@ -17,6 +17,11 @@ class Settings:
     onnx_model_path: str = os.getenv("VIGIL_ONNX_MODEL_PATH", "")
     onnx_class_names_json: str = os.getenv("VIGIL_ONNX_CLASS_NAMES", "")
     worker_enabled: bool = os.getenv("VIGIL_WORKER_ENABLED", "false").lower() == "true"
+    evidence_dir: str = os.getenv("VIGIL_EVIDENCE_DIR", "/var/lib/vigil/evidence")
+    evidence_encryption_key: str = os.getenv("VIGIL_EVIDENCE_KEY", "")
+    evidence_retention_days: int = int(os.getenv("VIGIL_EVIDENCE_RETENTION_DAYS", "30"))
+    evidence_pre_roll_seconds: float = float(os.getenv("VIGIL_EVIDENCE_PRE_ROLL_SECONDS", "5"))
+    evidence_post_roll_seconds: float = float(os.getenv("VIGIL_EVIDENCE_POST_ROLL_SECONDS", "3"))
     environment: str = os.getenv("VIGIL_ENV", "development")
     cors_origins: tuple[str, ...] = tuple(
         value.strip() for value in os.getenv("VIGIL_CORS_ORIGINS", "").split(",") if value.strip()

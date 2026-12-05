@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -17,6 +18,7 @@ from sqlalchemy.pool import StaticPool
 from vigil.api import main, models
 from vigil.api.db import Base, get_db
 from vigil.api.security import Principal, read_access_dependency, write_access_dependency
+from vigil.engine.evidence import EvidenceStore, purge_expired_evidence
 
 
 class TestVigilManagementAPI:
@@ -156,6 +158,66 @@ class TestVigilManagementAPI:
         assert [item["event_id"] for item in listing] == ["evt-A"]
         audit = self.client.get("/api/v1/audit").json()
         assert any(item["action"] == "event.disposition_updated" for item in audit)
+
+    def test_evidence_download_is_tenant_scoped_encrypted_and_audited(self, tmp_path, monkeypatch):
+        from cryptography.fernet import Fernet
+        event_id = "550e8400-e29b-41d4-a716-446655440000"
+        key = Fernet.generate_key().decode("ascii")
+        store = EvidenceStore(tmp_path, key)
+        evidence_key = store.evidence_key("tenant-A", event_id, "snapshot")
+        store.write(evidence_key, b"fake-jpeg-bytes")
+        monkeypatch.setattr(main, "settings", replace(
+            main.settings, evidence_encryption_key=key, evidence_dir=str(tmp_path),
+        ))
+        with self.Session() as db:
+            db.add(models.SecurityEvent(
+                tenant_id="tenant-A", event_id=event_id, site_id="site-A", camera_id="camera-A",
+                zone_id="zone-A", event_type="restricted_zone_entry", severity="high",
+                occurred_at=datetime.now(timezone.utc), payload={"event_id": event_id,
+                    "evidence": {"snapshot_key": evidence_key}},
+            ))
+            db.commit()
+
+        response = self.client.get(f"/api/v1/events/{event_id}/evidence/snapshot")
+        assert response.status_code == 200
+        assert response.content == b"fake-jpeg-bytes"
+        assert response.headers["content-type"] == "image/jpeg"
+        assert response.headers["cache-control"] == "private, no-store"
+        assert b"fake-jpeg-bytes" not in (tmp_path / evidence_key).read_bytes()
+        assert self.client.get(f"/api/v1/events/{event_id}/evidence/clip").status_code == 404
+        audit = self.client.get("/api/v1/audit").json()
+        assert any(item["action"] == "evidence.downloaded" and item["details"]["kind"] == "snapshot"
+                   for item in audit)
+        # A different workspace cannot infer or retrieve another tenant's artifact.
+        monkeypatch.setitem(main.app.dependency_overrides, read_access_dependency,
+                            lambda: Principal("u-B", "tenant-B", "admin"))
+        assert self.client.get(f"/api/v1/events/{event_id}/evidence/snapshot").status_code == 404
+
+    def test_expired_evidence_is_purged_without_deleting_event(self, tmp_path):
+        from cryptography.fernet import Fernet
+        event_id = "550e8400-e29b-41d4-a716-446655440001"
+        store = EvidenceStore(tmp_path, Fernet.generate_key().decode("ascii"))
+        snap = store.evidence_key("tenant-A", event_id, "snapshot")
+        clip = store.evidence_key("tenant-A", event_id, "clip")
+        store.write(snap, b"snapshot")
+        store.write(clip, b"clip")
+        with self.Session() as db:
+            db.add(models.SecurityEvent(
+                tenant_id="tenant-A", event_id=event_id, site_id="site-A", camera_id="camera-A",
+                zone_id="zone-A", event_type="restricted_zone_entry", severity="high",
+                occurred_at=datetime.now(timezone.utc) - timedelta(days=40),
+                created_at=datetime.now(timezone.utc) - timedelta(days=40),
+                payload={"event_id": event_id, "evidence": {"snapshot_key": snap, "clip_key": clip}},
+            ))
+            db.commit()
+        assert purge_expired_evidence(self.Session, store, retention_days=30) == 2
+        with self.Session() as db:
+            row = db.query(models.SecurityEvent).filter_by(event_id=event_id).one()
+            assert row.payload["evidence"] == {}
+            assert row.evidence_purged_at is not None
+            assert row.tenant_id == "tenant-A"
+        assert not (tmp_path / snap).exists()
+        assert not (tmp_path / clip).exists()
 
     def test_viewer_cannot_write(self, monkeypatch):
         viewer = Principal("u-view", "tenant-A", "viewer")

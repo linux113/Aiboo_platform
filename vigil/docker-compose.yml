@@ -36,6 +36,8 @@ services:
     environment:
       VIGIL_DATABASE_URL: postgresql+psycopg://${VIGIL_POSTGRES_USER}:${VIGIL_POSTGRES_PASSWORD}@vigil-postgres:5432/${VIGIL_POSTGRES_DB}
       VIGIL_REDIS_URL: redis://vigil-redis:6379/0
+    volumes:
+      - vigil_evidence_data:/var/lib/vigil/evidence
     ports:
       - "127.0.0.1:5055:5055"
     extra_hosts:
@@ -54,6 +56,8 @@ services:
     env_file: .env
     environment:
       VIGIL_DATABASE_URL: postgresql+psycopg://${VIGIL_POSTGRES_USER}:${VIGIL_POSTGRES_PASSWORD}@vigil-postgres:5432/${VIGIL_POSTGRES_DB}
+    volumes:
+      - vigil_evidence_data:/var/lib/vigil/evidence
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -73,6 +77,7 @@ services:
       VIGIL_DATABASE_URL: postgresql+psycopg://${VIGIL_POSTGRES_USER}:${VIGIL_POSTGRES_PASSWORD}@vigil-postgres:5432/${VIGIL_POSTGRES_DB}
       VIGIL_REDIS_URL: redis://vigil-redis:6379/0
     volumes:
+      - vigil_evidence_data:/var/lib/vigil/evidence
       - ${VIGIL_MODEL_DIR:-./models}:/models:ro
     depends_on:
       vigil-postgres:
@@ -86,6 +91,7 @@ services:
 volumes:
   vigil_pg_data:
   vigil_redis_data:
+  vigil_evidence_data:
 
 networks:
   vigil-internal:

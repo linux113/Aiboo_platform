@@ -16,6 +16,7 @@ from vigil.api.models import Camera
 from vigil.engine.aiboo_delivery import AibooEntitlementClient
 from vigil.engine.config_loader import load_camera_configs
 from vigil.engine.event_sink import SqlRedisEventSink
+from vigil.engine.evidence import EvidenceRecorder, EvidenceStore
 from vigil.engine.onnx_detector import OnnxConfig, OnnxDetector
 from vigil.engine.opencv_source import OpenCVFrameSource
 from vigil.engine.worker import CameraWorker
@@ -110,23 +111,29 @@ def run_camera_process(camera_id: str) -> None:
     failed = False
     try:
         detector = _detector()
+        evidence_recorder = EvidenceRecorder(
+            EvidenceStore(settings.evidence_dir, settings.evidence_encryption_key),
+            tenant_id=loaded.runtime.tenant_id,
+            camera_id=loaded.runtime.camera_id,
+            pre_roll_seconds=settings.evidence_pre_roll_seconds,
+            post_roll_seconds=settings.evidence_post_roll_seconds,
+        )
         worker = CameraWorker(
             loaded.runtime, OpenCVFrameSource(), detector, sink,
             entitlement_active=entitlement,
             on_health_frame=persist_frame,
             on_status=persist_status,
+            evidence_recorder=evidence_recorder,
         )
         active_worker.append(worker)
         persist_status("connecting")
         # A separate process per camera keeps OpenCV's FFmpeg transport options isolated.
         while not stop.is_set():
-            result = worker.run_once()
-            if result == "stopped":
-                break
-            if result == "entitlement_inactive":
+            # run_forever applies bounded exponential backoff to transient stream failures.
+            worker.run_forever(base_delay=1.0, max_delay=30.0)
+            if not stop.is_set():
+                # Entitlement loss pauses this worker; periodically re-check access.
                 stop.wait(30)
-            else:
-                stop.wait(2)
     except Exception as exc:
         failed = True
         log.error("Camera worker stopped camera_id=%s error_type=%s", camera_id, type(exc).__name__)

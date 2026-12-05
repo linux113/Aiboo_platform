@@ -11,6 +11,7 @@ from typing import Callable
 from vigil.core.rules import TrackObservation, ZoneRule, ZoneRuleEngine
 from .interfaces import Detector, EventSink, Frame, FrameSource
 from .tracker import ObjectTracker
+from .evidence import EvidenceRecorder
 
 log = logging.getLogger("vigil.camera_worker")
 
@@ -50,6 +51,7 @@ class CameraWorker:
                  on_frame: Callable[[datetime, float], None] | None = None,
                  on_health_frame: Callable[[Frame], None] | None = None,
                  on_status: Callable[[str], None] | None = None,
+                 evidence_recorder: EvidenceRecorder | None = None,
                  tracker: ObjectTracker | None = None,
                  rule_engine: ZoneRuleEngine | None = None):
         if entitlement_active is None:
@@ -62,6 +64,7 @@ class CameraWorker:
         self.on_frame = on_frame
         self.on_health_frame = on_health_frame
         self.on_status = on_status
+        self.evidence_recorder = evidence_recorder
         self.tracker = tracker or ObjectTracker()
         self.rule_engine = rule_engine or ZoneRuleEngine()
         self._stop = threading.Event()
@@ -83,9 +86,13 @@ class CameraWorker:
         self._stop.set()
 
     def process_frame(self, frame) -> list[dict]:
+        emitted = []
+        if self.evidence_recorder:
+            for completed in self.evidence_recorder.observe_frame(frame):
+                self.sink.publish(completed)
+                emitted.append(completed)
         detections = self.detector.detect(frame)
         tracked = self.tracker.update(detections, frame.captured_at)
-        emitted = []
         for item in tracked:
             for rule in self.config.rules:
                 observation = TrackObservation(
@@ -97,8 +104,16 @@ class CameraWorker:
                 )
                 event = self.rule_engine.evaluate(rule, observation)
                 if event:
-                    self.sink.publish(event)
-                    emitted.append(event)
+                    if self.evidence_recorder:
+                        _snapshot_key, ready = self.evidence_recorder.begin_event(
+                            event, fps=self.config.inference_fps,
+                        )
+                        if ready is not None:
+                            self.sink.publish(ready)
+                            emitted.append(ready)
+                    else:
+                        self.sink.publish(event)
+                        emitted.append(event)
         if self.on_frame:
             self.on_frame(frame.captured_at, float(len(detections)))
         if self.on_health_frame:
@@ -155,6 +170,12 @@ class CameraWorker:
                     log.exception("Camera frame processing failed camera_id=%s", self.config.camera_id)
         finally:
             self.source.close()
+            if self.evidence_recorder:
+                for completed in self.evidence_recorder.flush():
+                    try:
+                        self.sink.publish(completed)
+                    except Exception:
+                        log.exception("Pending evidence event persistence failed camera_id=%s", self.config.camera_id)
         if self.on_status:
             self.on_status("offline")
         return "stopped"

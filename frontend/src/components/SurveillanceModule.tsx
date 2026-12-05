@@ -3,6 +3,7 @@ import { cn } from "../utils/cn";
 import api, { authH, CV_URL } from "../utils/api";
 import { sevCls, detIcon } from "../utils/helpers";
 import CamTile from "./CamTile";
+import VigilOperator from "./VigilOperator";
 import type { Camera, Detection } from "../types";
 
 export default function SurveillanceModule({
@@ -93,6 +94,7 @@ export default function SurveillanceModule({
 
   return (
     <div className="flex flex-col gap-3">
+      <VigilOperator />
       {critAlerts.length > 0 && (
         <div className="flex items-center gap-3 rounded-xl border border-red-500/60 bg-red-500/8 px-4 py-2.5 shadow-[0_0_20px_rgba(239,68,68,0.15)]">
           <span className="text-lg flex-shrink-0">🚨</span>

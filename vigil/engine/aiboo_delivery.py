@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from vigil.api.config import settings
 from vigil.api.models import SecurityEvent
+from vigil.engine.evidence import EvidenceStore, purge_expired_evidence
 
 log = logging.getLogger("vigil.aiboo_delivery")
 
@@ -106,12 +107,30 @@ class AibooEventDispatcher:
             session.close()
 
     def run_forever(self, stop: threading.Event, *, poll_seconds: float = 2.0) -> None:
+        next_retention_run = 0.0
+        store = None
+        if settings.evidence_encryption_key:
+            try:
+                store = EvidenceStore(settings.evidence_dir, settings.evidence_encryption_key)
+            except Exception as exc:
+                log.error("Evidence retention unavailable error_type=%s", type(exc).__name__)
         while not stop.is_set():
             try:
                 self.deliver_batch()
             except Exception:
                 # Keep the dispatcher alive; database/client recovery is retried next poll.
                 pass
+            now = time.monotonic()
+            if store and now >= next_retention_run:
+                try:
+                    purged = purge_expired_evidence(
+                        self.session_factory, store, retention_days=settings.evidence_retention_days,
+                    )
+                    if purged:
+                        log.info("Expired VIGIL evidence artifacts purged count=%s", purged)
+                except Exception:
+                    pass
+                next_retention_run = now + 3600
             stop.wait(max(0.25, poll_seconds))
 
 

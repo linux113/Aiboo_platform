@@ -21,6 +21,7 @@ from .schemas import (CameraCreate, CameraOut, CameraUpdate, EventDisposition,
                       ScheduleCreate, ScheduleOut, ScheduleUpdate, SiteCreate,
                       SiteOut, ZoneCreate, ZoneOut, ZoneUpdate)
 from .security import Principal, ReadAccess, WriteAccess
+from vigil.engine.evidence import EvidenceStore
 
 
 def _commit(db: Session) -> None:
@@ -397,9 +398,53 @@ def list_events(limit: int = 100, principal: Principal = ReadAccess, db: Session
              "severity": row.severity, "occurred_at": row.occurred_at,
              "site_id": row.site_id, "camera_id": row.camera_id,
              "zone_id": row.zone_id, "payload": row.payload,
+             "evidence": {"snapshot": bool((row.payload or {}).get("evidence", {}).get("snapshot_key")),
+                          "clip": bool((row.payload or {}).get("evidence", {}).get("clip_key"))},
              "acknowledged": row.acknowledged, "classification": row.classification,
              "operator_note": row.operator_note,
              "delivery_state": row.delivery_state} for row in rows]
+
+
+@app.get("/api/v1/events/{event_id}/evidence/{kind}")
+def get_event_evidence(event_id: str, kind: str, request: Request,
+                       principal: Principal = ReadAccess, db: Session = Depends(get_db)):
+    if kind not in {"snapshot", "clip"}:
+        raise HTTPException(status_code=404, detail="Evidence artifact not found")
+    row = db.scalar(select(models.SecurityEvent).where(
+        models.SecurityEvent.event_id == event_id,
+        models.SecurityEvent.tenant_id == principal.tenant_id,
+    ))
+    if not row:
+        raise HTTPException(status_code=404, detail="Evidence artifact not found")
+    evidence = (row.payload or {}).get("evidence") or {}
+    evidence_key = evidence.get(f"{kind}_key")
+    if not isinstance(evidence_key, str):
+        raise HTTPException(status_code=404, detail="Evidence artifact not found")
+    try:
+        expected_key = EvidenceStore.evidence_key(principal.tenant_id, event_id, kind)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=404, detail="Evidence artifact not found")
+    if evidence_key != expected_key:
+        raise HTTPException(status_code=404, detail="Evidence artifact not found")
+    if not settings.evidence_encryption_key:
+        raise HTTPException(status_code=503, detail="Evidence access is not configured")
+    try:
+        artifact = EvidenceStore(settings.evidence_dir, settings.evidence_encryption_key).read(evidence_key)
+    except (FileNotFoundError, ValueError, OSError):
+        raise HTTPException(status_code=404, detail="Evidence artifact not found")
+    record_audit(db, principal, request, "evidence.downloaded", "event", row.id, {"kind": kind})
+    _commit(db)
+    content_type = "image/jpeg" if kind == "snapshot" else "video/mp4"
+    extension = "jpg" if kind == "snapshot" else "mp4"
+    return Response(
+        content=artifact,
+        media_type=content_type,
+        headers={
+            "Content-Disposition": f'inline; filename="vigil_event_{kind}.{extension}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @app.patch("/api/v1/events/{event_id}")

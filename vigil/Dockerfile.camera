@@ -5,6 +5,8 @@ COPY requirements-camera.txt ./requirements-camera.txt
 RUN pip install --no-cache-dir -r requirements-camera.txt
 COPY . .
 ENV PYTHONPATH=/srv
-RUN useradd --system --uid 10001 --create-home vigil && chown -R vigil:vigil /srv/vigil
+RUN useradd --system --uid 10001 --create-home vigil \
+    && mkdir -p /var/lib/vigil/evidence \
+    && chown -R vigil:vigil /srv/vigil /var/lib/vigil
 USER 10001:10001
 CMD ["python", "-m", "vigil.engine.supervisor"]
