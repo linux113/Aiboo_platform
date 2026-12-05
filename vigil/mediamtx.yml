@@ -1,0 +1,34 @@
+logLevel: error
+logDestinations: [stdout]
+
+# The API is reachable only from the dedicated private Docker media network and
+# requires the private HTTP Basic account whose password is supplied by Compose.
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: read
+        path: "~^vigil-.*$"
+  - user: vigil-api
+    pass:
+    ips: []
+    permissions:
+      - action: api
+
+api: yes
+apiAddress: :9997
+apiEncryption: no
+
+# Media is never published to a host port. The VIGIL API proxies HLS and verifies
+# short-lived, camera-scoped signed grants on every playlist and segment request.
+rtsp: no
+rtmp: no
+hls: yes
+hlsAddress: :8888
+webrtc: no
+srt: no
+
+# Camera paths are added dynamically by the authenticated VIGIL API.
+paths: {}

@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from datetime import time
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -79,6 +80,14 @@ class CameraCreate(BaseModel):
             return value
         if not re.match(r"^rtsps?://[^\s]+$", value, re.IGNORECASE):
             raise ValueError("camera stream must be an RTSP or RTSPS URL")
+        try:
+            parsed = urlsplit(value)
+            host = parsed.hostname
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("camera stream must be a valid RTSP or RTSPS URL") from exc
+        if parsed.scheme.lower() not in {"rtsp", "rtsps"} or not host:
+            raise ValueError("camera stream must include a valid RTSP server")
         return value
 
 

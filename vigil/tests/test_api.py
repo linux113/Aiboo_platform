@@ -170,6 +170,75 @@ class TestVigilManagementAPI:
         actions = {item["action"] for item in self.client.get("/api/v1/audit").json()}
         assert {"site.updated", "site.deleted", "camera.deleted", "zone.deleted", "schedule.deleted", "rule.deleted"} <= actions
 
+    def test_live_view_session_and_playlist_proxy_are_scoped_and_secret_free(self, monkeypatch):
+        from vigil.api import live
+
+        live_settings = replace(
+            main.settings, live_enabled=True, live_token_secret="g" * 48,
+            live_token_ttl_seconds=180, mediamtx_hls_url="http://mediamtx:8888",
+        )
+        monkeypatch.setattr(main, "settings", live_settings)
+        monkeypatch.setattr(live, "settings", live_settings)
+
+        async def register_source(**_kwargs):
+            return None
+        monkeypatch.setattr(main, "register_media_source", register_source)
+        monkeypatch.setattr(main, "decrypt_stream_url", lambda _ciphertext: "rtsp://viewer:camera-password@cam.local:554/main")
+
+        site = self.client.post("/api/v1/sites", json={"name": "Live site", "timezone_name": "UTC"}).json()
+        secret_url = "rtsp://viewer:camera-password@cam.local:554/main"
+        camera = self.client.post("/api/v1/cameras", json={
+            "site_id": site["id"], "name": "Gate", "main_stream_url": secret_url,
+        }).json()
+        session = self.client.post(f"/api/v1/cameras/{camera['id']}/live-session")
+        assert session.status_code == 201, session.text
+        session_body = session.json()
+        assert session_body["manifest_url"].endswith("/index.m3u8")
+        assert session_body["expires_in"] == 180
+        assert "camera-password" not in session.text and "cam.local" not in session.text
+
+        class FakeUpstream:
+            status_code = 200
+            headers = {"content-type": "application/vnd.apple.mpegurl"}
+            async def aiter_bytes(self):
+                yield b"#EXTM3U\n#EXTINF:4.0,\nchunk.ts\n"
+            async def aclose(self):
+                return None
+
+        class FakeClient:
+            requests = []
+            def __init__(self, **_kwargs):
+                pass
+            def build_request(self, method, url, **kwargs):
+                self.requests.append((method, url, kwargs))
+                return object()
+            async def send(self, *_args, **_kwargs):
+                return FakeUpstream()
+            async def aclose(self):
+                return None
+
+        monkeypatch.setattr(main.httpx, "AsyncClient", FakeClient)
+        proxied = self.client.get(
+            f"/api/v1/live/{camera['id']}/index.m3u8?_HLS_msn=42&_HLS_part=1&token=must-not-forward",
+            headers={"Authorization": f"Bearer {session_body['token']}"},
+        )
+        assert proxied.status_code == 200, proxied.text
+        assert "chunk.ts" in proxied.text
+        assert "camera-password" not in proxied.text and "cam.local" not in proxied.text
+        assert proxied.headers["cache-control"] == "private, no-store"
+        assert FakeClient.requests[-1][2]["params"] == [
+            ("_HLS_msn", "42"), ("_HLS_part", "1"),
+        ]
+        invalid = self.client.get(
+            f"/api/v1/live/{camera['id']}/index.m3u8",
+            headers={"Authorization": "Bearer invalid"},
+        )
+        assert invalid.status_code == 401
+        audit = self.client.get("/api/v1/audit").json()
+        entry = next(item for item in audit if item["action"] == "camera.live_session_issued")
+        assert entry["resource_id"] == camera["id"]
+        assert "camera-password" not in str(entry["details"])
+
     def test_event_disposition_and_audit_are_tenant_scoped(self):
         with self.Session() as db:
             db.add(models.SecurityEvent(

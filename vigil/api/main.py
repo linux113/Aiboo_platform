@@ -3,10 +3,12 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import redis
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from urllib.parse import quote
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+import httpx
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -14,8 +16,11 @@ from sqlalchemy.orm import Session
 from . import models
 from .audit import record_audit
 from .config import settings
-from .crypto import encrypt_stream_url
+from .crypto import decrypt_stream_url, encrypt_stream_url
 from .db import Base, get_db, get_engine
+from .live import (issue_live_grant, media_api_auth, media_path_name,
+                  register_media_source, remove_media_source,
+                  rewrite_hls_playlist, validate_asset_path, validate_live_grant)
 from .schemas import (CameraCreate, CameraOut, CameraUpdate, EventDisposition,
                       IncidentUpdate, RuleCreate, RuleOut, RuleUpdate,
                       ScheduleCreate, ScheduleOut, ScheduleUpdate, SiteCreate, SiteOut,
@@ -120,8 +125,14 @@ def ready():
         if not settings.redis_url:
             raise RuntimeError("VIGIL_REDIS_URL is not configured")
         redis.Redis.from_url(settings.redis_url, socket_connect_timeout=2).ping()
+        if settings.live_enabled:
+            response = httpx.get(
+                f"{settings.mediamtx_api_url.rstrip('/')}/v3/config/global/get",
+                timeout=2.0, auth=media_api_auth(),
+            )
+            response.raise_for_status()
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="VIGIL database or Redis is not ready") from exc
+        raise HTTPException(status_code=503, detail="VIGIL database, Redis, or live-media dependency is not ready") from exc
     return {"status": "ready", "service": "vigil"}
 
 
@@ -184,6 +195,114 @@ def delete_site(site_id: str, request: Request, principal: Principal = WriteAcce
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@app.post("/api/v1/cameras/{camera_id}/live-session")
+async def create_live_session(camera_id: str, request: Request,
+                              principal: Principal = ReadAccess,
+                              db: Session = Depends(get_db)):
+    camera = _camera(db, principal.tenant_id, camera_id)
+    if not settings.live_enabled:
+        raise HTTPException(status_code=503, detail="VIGIL live viewing is disabled")
+    if not camera.enabled:
+        raise HTTPException(status_code=409, detail="Enable the camera before starting live viewing")
+    if not camera.main_stream_ciphertext:
+        raise HTTPException(status_code=409, detail="Camera has no configured main stream")
+    try:
+        source_url = decrypt_stream_url(camera.main_stream_ciphertext)
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail="Stored camera credentials could not be accessed") from exc
+    token, path_name, ttl = issue_live_grant(
+        user_id=principal.user_id, tenant_id=principal.tenant_id,
+        camera_id=camera.id, ciphertext=camera.main_stream_ciphertext,
+    )
+    await register_media_source(path=path_name, source_url=source_url,
+                                transport=camera.transport)
+    record_audit(db, principal, request, "camera.live_session_issued", "camera", camera.id,
+                 {"expires_in_seconds": ttl})
+    _commit(db)
+    return JSONResponse(
+        status_code=201,
+        content={"token": token, "manifest_url": f"/live/{camera.id}/index.m3u8",
+                 "expires_in": ttl},
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+
+
+@app.get("/api/v1/live/{camera_id}/{asset_path:path}")
+async def proxy_live_asset(camera_id: str, asset_path: str, request: Request,
+                           authorization: str | None = Header(default=None),
+                           db: Session = Depends(get_db)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Live viewing session required")
+    camera = db.scalar(select(models.Camera).where(
+        models.Camera.id == camera_id,
+        models.Camera.enabled.is_(True),
+    ))
+    if not camera or not settings.live_enabled:
+        raise HTTPException(status_code=404, detail="Live media asset not found")
+    claims = validate_live_grant(
+        authorization[7:].strip(), camera_id=camera.id,
+        ciphertext=camera.main_stream_ciphertext,
+    )
+    if claims.get("tenant") != camera.tenant_id:
+        raise HTTPException(status_code=404, detail="Live media asset not found")
+    safe_asset = validate_asset_path(asset_path)
+    media_path = media_path_name(camera.id)
+    encoded_asset = quote(safe_asset, safe="/._-~")
+    upstream_url = (f"{settings.mediamtx_hls_url.rstrip('/')}/{media_path}/"
+                    f"{encoded_asset}")
+    allowed_query = [(key, value) for key, value in request.query_params.multi_items()
+                     if key in {"_HLS_msn", "_HLS_part", "_HLS_skip"}]
+    client = httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=5.0))
+    try:
+        upstream_request = client.build_request(
+            "GET", upstream_url, params=allowed_query,
+            headers={"Range": request.headers["range"]} if request.headers.get("range") else {},
+        )
+        upstream = await client.send(upstream_request, stream=True)
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        raise HTTPException(status_code=503, detail="Live media gateway is unavailable") from exc
+    if upstream.status_code != 200 and upstream.status_code != 206:
+        await upstream.aclose(); await client.aclose()
+        raise HTTPException(status_code=503, detail="Live stream is not currently available")
+
+    content_type = upstream.headers.get("content-type", "application/octet-stream")
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if upstream.status_code == 206 and upstream.headers.get("content-range"):
+        headers["Content-Range"] = upstream.headers["content-range"]
+    if asset_path.lower().endswith(".m3u8") or "mpegurl" in content_type.lower():
+        try:
+            payload = bytearray()
+            async for chunk in upstream.aiter_bytes():
+                payload.extend(chunk)
+                if len(payload) > 1_000_000:
+                    raise HTTPException(status_code=502, detail="Live playlist exceeded the allowed size")
+            rewritten = rewrite_hls_playlist(
+                bytes(payload).decode("utf-8"), media_path=media_path, manifest_asset=safe_asset,
+            )
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=502, detail="Live playlist could not be read") from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=503, detail="Live playlist could not be read") from exc
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+        return Response(content=rewritten, media_type="application/vnd.apple.mpegurl",
+                        headers=headers)
+
+    async def relay():
+        try:
+            async for chunk in upstream.aiter_raw():
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    if content_type:
+        headers["Content-Type"] = content_type
+    return StreamingResponse(relay(), status_code=upstream.status_code, headers=headers)
+
+
 @app.get("/api/v1/cameras", response_model=list[CameraOut])
 def list_cameras(principal: Principal = ReadAccess, db: Session = Depends(get_db)):
     rows = db.scalars(select(models.Camera).where(models.Camera.tenant_id == principal.tenant_id).order_by(models.Camera.name)).all()
@@ -230,8 +349,8 @@ def update_camera(camera_id: str, body: CameraUpdate, request: Request,
 
 
 @app.delete("/api/v1/cameras/{camera_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_camera(camera_id: str, request: Request, principal: Principal = WriteAccess,
-                  db: Session = Depends(get_db)):
+async def delete_camera(camera_id: str, request: Request, principal: Principal = WriteAccess,
+                        db: Session = Depends(get_db)):
     row = _camera(db, principal.tenant_id, camera_id)
     has_zone = db.scalar(select(models.RestrictedZone.id).where(
         models.RestrictedZone.camera_id == row.id,
@@ -239,6 +358,8 @@ def delete_camera(camera_id: str, request: Request, principal: Principal = Write
     ).limit(1))
     if has_zone:
         raise HTTPException(status_code=409, detail="Remove the camera's zones and rules before deleting the camera")
+    if settings.live_enabled:
+        await remove_media_source(row.id)
     record_audit(db, principal, request, "camera.deleted", "camera", row.id, {"name": row.name})
     db.delete(row)
     _commit(db)

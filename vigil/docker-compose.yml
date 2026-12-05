@@ -36,6 +36,8 @@ services:
     environment:
       VIGIL_DATABASE_URL: postgresql+psycopg://${VIGIL_POSTGRES_USER}:${VIGIL_POSTGRES_PASSWORD}@vigil-postgres:5432/${VIGIL_POSTGRES_DB}
       VIGIL_REDIS_URL: redis://vigil-redis:6379/0
+      VIGIL_MEDIAMTX_API_URL: http://vigil-mediamtx:9997
+      VIGIL_MEDIAMTX_HLS_URL: http://vigil-mediamtx:8888
     volumes:
       - vigil_evidence_data:/var/lib/vigil/evidence
     ports:
@@ -47,7 +49,22 @@ services:
         condition: service_healthy
       vigil-redis:
         condition: service_healthy
-    networks: [vigil-internal, vigil-egress]
+      vigil-mediamtx:
+        condition: service_started
+    networks: [vigil-internal, vigil-media, vigil-egress]
+
+  vigil-mediamtx:
+    image: bluenviron/mediamtx:1.22.1
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      MTX_AUTHINTERNALUSERS_1_PASS: ${VIGIL_MEDIAMTX_API_PASSWORD:?set VIGIL_MEDIAMTX_API_PASSWORD in vigil/.env}
+    volumes:
+      - ./mediamtx.yml:/mediamtx.yml:ro
+    command: ["/mediamtx.yml"]
+    networks: [vigil-media, vigil-camera-egress]
+    # Do not publish the MediaMTX control, HLS, RTSP, or WebRTC ports to the host.
+    # Browser playback is proxied through the authenticated VIGIL API only.
 
   vigil-aiboo-dispatcher:
     build: .
@@ -96,5 +113,9 @@ volumes:
 networks:
   vigil-internal:
     internal: true
+  vigil-media:
+    internal: true
+  vigil-camera-egress:
+    driver: bridge
   vigil-egress:
     driver: bridge

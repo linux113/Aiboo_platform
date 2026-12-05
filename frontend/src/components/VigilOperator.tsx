@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import { getToken } from "../utils/api";
 import VigilConfiguration from "./VigilConfiguration";
+import VigilLivePlayer from "./VigilLivePlayer";
 
 const configuredBase = String(import.meta.env.VITE_VIGIL_API_URL || "").trim().replace(/\/$/, "");
 const api = configuredBase ? axios.create({ baseURL: `${configuredBase}/api/v1`, timeout: 12000 }) : null;
@@ -170,6 +171,7 @@ export default function VigilOperator() {
               <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] ${camera.status === "online" ? "bg-emerald-950 text-emerald-300" : camera.status === "error" ? "bg-red-950 text-red-300" : "bg-slate-800 text-slate-400"}`}>{camera.status}</span>
             </div>)}
           </div>
+          <VigilLivePlayer cameras={data.cameras} />
           <h3 className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wider text-slate-400">Incident timeline</h3>
           <div className="max-h-56 space-y-2 overflow-auto">
             {data.incidents.length === 0 && <p className="rounded-xl border border-slate-800 p-3 text-xs text-slate-500">No grouped incidents.</p>}
