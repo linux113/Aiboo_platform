@@ -18,8 +18,8 @@ from .crypto import encrypt_stream_url
 from .db import Base, get_db, get_engine
 from .schemas import (CameraCreate, CameraOut, CameraUpdate, EventDisposition,
                       IncidentUpdate, RuleCreate, RuleOut, RuleUpdate,
-                      ScheduleCreate, ScheduleOut, ScheduleUpdate, SiteCreate,
-                      SiteOut, ZoneCreate, ZoneOut, ZoneUpdate)
+                      ScheduleCreate, ScheduleOut, ScheduleUpdate, SiteCreate, SiteOut,
+                      SiteUpdate, ZoneCreate, ZoneOut, ZoneUpdate)
 from .security import Principal, ReadAccess, WriteAccess
 from vigil.engine.evidence import EvidenceStore
 
@@ -142,6 +142,48 @@ def create_site(body: SiteCreate, request: Request, principal: Principal = Write
     return row
 
 
+@app.patch("/api/v1/sites/{site_id}", response_model=SiteOut)
+def update_site(site_id: str, body: SiteUpdate, request: Request,
+                principal: Principal = WriteAccess, db: Session = Depends(get_db)):
+    row = _site(db, principal.tenant_id, site_id)
+    changes = body.model_dump(exclude_unset=True)
+    if changes.get("timezone_name") and changes["timezone_name"] != row.timezone_name:
+        scheduled = db.scalar(select(models.Schedule.id).where(
+            models.Schedule.site_id == row.id,
+            models.Schedule.tenant_id == principal.tenant_id,
+        ).limit(1))
+        if scheduled:
+            raise HTTPException(status_code=409, detail="Update or remove the site's schedules before changing its timezone")
+        row.timezone_name = changes["timezone_name"]
+    if changes.get("name") is not None:
+        row.name = changes["name"]
+    record_audit(db, principal, request, "site.updated", "site", row.id,
+                 {"fields": sorted(changes)})
+    _commit(db)
+    db.refresh(row)
+    return row
+
+
+@app.delete("/api/v1/sites/{site_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_site(site_id: str, request: Request, principal: Principal = WriteAccess,
+                db: Session = Depends(get_db)):
+    row = _site(db, principal.tenant_id, site_id)
+    has_camera = db.scalar(select(models.Camera.id).where(
+        models.Camera.site_id == row.id,
+        models.Camera.tenant_id == principal.tenant_id,
+    ).limit(1))
+    has_schedule = db.scalar(select(models.Schedule.id).where(
+        models.Schedule.site_id == row.id,
+        models.Schedule.tenant_id == principal.tenant_id,
+    ).limit(1))
+    if has_camera or has_schedule:
+        raise HTTPException(status_code=409, detail="Remove the site's cameras and schedules before deleting the site")
+    record_audit(db, principal, request, "site.deleted", "site", row.id, {"name": row.name})
+    db.delete(row)
+    _commit(db)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @app.get("/api/v1/cameras", response_model=list[CameraOut])
 def list_cameras(principal: Principal = ReadAccess, db: Session = Depends(get_db)):
     rows = db.scalars(select(models.Camera).where(models.Camera.tenant_id == principal.tenant_id).order_by(models.Camera.name)).all()
@@ -191,6 +233,12 @@ def update_camera(camera_id: str, body: CameraUpdate, request: Request,
 def delete_camera(camera_id: str, request: Request, principal: Principal = WriteAccess,
                   db: Session = Depends(get_db)):
     row = _camera(db, principal.tenant_id, camera_id)
+    has_zone = db.scalar(select(models.RestrictedZone.id).where(
+        models.RestrictedZone.camera_id == row.id,
+        models.RestrictedZone.tenant_id == principal.tenant_id,
+    ).limit(1))
+    if has_zone:
+        raise HTTPException(status_code=409, detail="Remove the camera's zones and rules before deleting the camera")
     record_audit(db, principal, request, "camera.deleted", "camera", row.id, {"name": row.name})
     db.delete(row)
     _commit(db)
@@ -239,6 +287,26 @@ def update_schedule(schedule_id: str, body: ScheduleUpdate, request: Request,
     _commit(db)
     db.refresh(row)
     return _schedule_json(row)
+
+
+@app.delete("/api/v1/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_schedule(schedule_id: str, request: Request,
+                    principal: Principal = WriteAccess, db: Session = Depends(get_db)):
+    row = db.scalar(select(models.Schedule).where(models.Schedule.id == schedule_id,
+                                                  models.Schedule.tenant_id == principal.tenant_id))
+    if not row:
+        raise HTTPException(status_code=404, detail="Schedule not found in this workspace")
+    used = db.scalar(select(models.ZoneRule.id).where(
+        models.ZoneRule.schedule_id == row.id,
+        models.ZoneRule.tenant_id == principal.tenant_id,
+    ).limit(1))
+    if used:
+        raise HTTPException(status_code=409, detail="Update or remove rules using this schedule before deleting it")
+    record_audit(db, principal, request, "schedule.deleted", "schedule", row.id,
+                 {"site_id": row.site_id, "name": row.name})
+    db.delete(row)
+    _commit(db)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.get("/api/v1/zones", response_model=list[ZoneOut])
@@ -301,6 +369,12 @@ def update_zone(zone_id: str, body: ZoneUpdate, request: Request,
 def delete_zone(zone_id: str, request: Request, principal: Principal = WriteAccess,
                 db: Session = Depends(get_db)):
     row = _zone(db, principal.tenant_id, zone_id)
+    has_rule = db.scalar(select(models.ZoneRule.id).where(
+        models.ZoneRule.zone_id == row.id,
+        models.ZoneRule.tenant_id == principal.tenant_id,
+    ).limit(1))
+    if has_rule:
+        raise HTTPException(status_code=409, detail="Remove the zone's rules before deleting the zone")
     record_audit(db, principal, request, "zone.deleted", "zone", row.id, {"name": row.name})
     db.delete(row)
     _commit(db)

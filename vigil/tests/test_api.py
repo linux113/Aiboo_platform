@@ -135,6 +135,41 @@ class TestVigilManagementAPI:
         })
         assert bad_schedule.status_code == 422
 
+    def test_configuration_updates_and_deletes_are_dependency_safe(self):
+        site = self.client.post("/api/v1/sites", json={"name": "Site one", "timezone_name": "UTC"}).json()
+        renamed = self.client.patch(f"/api/v1/sites/{site['id']}", json={"name": "Updated site"})
+        assert renamed.status_code == 200 and renamed.json()["name"] == "Updated site"
+        camera = self.client.post("/api/v1/cameras", json={
+            "site_id": site["id"], "name": "Camera one", "main_stream_url": "rtsp://cam.local/main"
+        }).json()
+        zone = self.client.post("/api/v1/zones", json={
+            "camera_id": camera["id"], "name": "Entry", "polygon": [[.1, .1], [.9, .1], [.9, .9], [.1, .9]],
+        }).json()
+        schedule = self.client.post("/api/v1/schedules", json={
+            "site_id": site["id"], "name": "Office hours", "timezone_name": "UTC", "windows": [],
+        }).json()
+        rule = self.client.post("/api/v1/rules", json={
+            "zone_id": zone["id"], "schedule_id": schedule["id"], "name": "After hours",
+            "mode": "restricted_outside_hours", "classes": ["person"],
+        }).json()
+
+        assert self.client.patch(f"/api/v1/sites/{site['id']}", json={"timezone_name": "Asia/Kolkata"}).status_code == 409
+        assert self.client.delete(f"/api/v1/sites/{site['id']}").status_code == 409
+        assert self.client.delete(f"/api/v1/cameras/{camera['id']}").status_code == 409
+        assert self.client.delete(f"/api/v1/zones/{zone['id']}").status_code == 409
+        assert self.client.delete(f"/api/v1/schedules/{schedule['id']}").status_code == 409
+
+        edited_rule = self.client.patch(f"/api/v1/rules/{rule['id']}", json={"enabled": False})
+        assert edited_rule.status_code == 200 and edited_rule.json()["enabled"] is False
+        assert self.client.delete(f"/api/v1/rules/{rule['id']}").status_code == 204
+        assert self.client.delete(f"/api/v1/schedules/{schedule['id']}").status_code == 204
+        assert self.client.delete(f"/api/v1/zones/{zone['id']}").status_code == 204
+        assert self.client.delete(f"/api/v1/cameras/{camera['id']}").status_code == 204
+        assert self.client.patch(f"/api/v1/sites/{site['id']}", json={"timezone_name": "Asia/Kolkata"}).status_code == 200
+        assert self.client.delete(f"/api/v1/sites/{site['id']}").status_code == 204
+        actions = {item["action"] for item in self.client.get("/api/v1/audit").json()}
+        assert {"site.updated", "site.deleted", "camera.deleted", "zone.deleted", "schedule.deleted", "rule.deleted"} <= actions
+
     def test_event_disposition_and_audit_are_tenant_scoped(self):
         with self.Session() as db:
             db.add(models.SecurityEvent(

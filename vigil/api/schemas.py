@@ -32,6 +32,32 @@ class SiteCreate(BaseModel):
         return value
 
 
+class SiteUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=160)
+    timezone_name: str | None = Field(default=None, min_length=1, max_length=80)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value):
+        if value is None:
+            return value
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("site name must contain at least 2 non-space characters")
+        return value
+
+    @field_validator("timezone_name")
+    @classmethod
+    def valid_timezone(cls, value):
+        if value is None:
+            return value
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, TypeError) as exc:
+            raise ValueError("timezone_name must be a valid IANA timezone") from exc
+        return value
+
+
 class CameraCreate(BaseModel):
     site_id: str = Field(min_length=1, max_length=128)
     name: str = Field(min_length=2, max_length=160)
