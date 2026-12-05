@@ -110,7 +110,8 @@ def test_event_sink_persists_incident_and_enqueues_redis_stream():
         assert db.scalar(select(func.count()).select_from(Incident)) == 1
         incident = db.scalar(select(Incident))
         assert incident.last_event_at.replace(tzinfo=UTC) == start + timedelta(minutes=2)
-        assert all(row.delivery_state == "queued" for row in db.scalars(select(SecurityEvent)).all())
+        assert all(row.stream_state == "queued" for row in db.scalars(select(SecurityEvent)).all())
+        assert all(row.delivery_state == "pending" for row in db.scalars(select(SecurityEvent)).all())
     assert len(redis_client.entries) == 2
     assert all(stream == STREAM_NAME for stream, _ in redis_client.entries)
     engine.dispose()
@@ -129,6 +130,8 @@ def test_redis_outage_keeps_database_event_pending_for_retry():
         row = db.scalar(select(SecurityEvent).where(SecurityEvent.event_id == "event-pending"))
         assert row is not None
         assert row.delivery_state == "pending"
-        assert row.delivery_attempts == 1
-        assert row.last_delivery_error == "RuntimeError"
+        assert row.delivery_attempts == 0
+        assert row.stream_state == "pending"
+        assert row.stream_delivery_attempts == 1
+        assert row.stream_last_delivery_error == "RuntimeError"
     engine.dispose()

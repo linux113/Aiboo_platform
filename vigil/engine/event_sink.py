@@ -52,7 +52,7 @@ class SqlRedisEventSink:
                 site_id=str(envelope["site_id"]), camera_id=str(envelope["camera_id"]),
                 zone_id=str(envelope["zone_id"]), event_type=str(envelope["event_type"]),
                 severity=str(envelope.get("severity") or "medium"), occurred_at=occurred,
-                payload=envelope, delivery_state="pending",
+                payload=envelope, delivery_state="pending", stream_state="pending",
             )
             session.add(event)
             incident = session.scalar(select(Incident).where(
@@ -92,7 +92,7 @@ class SqlRedisEventSink:
 
     def _enqueue_one(self, session: Session, event_id: str) -> bool:
         row = session.scalar(select(SecurityEvent).where(SecurityEvent.event_id == event_id))
-        if not row or row.delivery_state == "queued":
+        if not row or row.stream_state == "queued":
             return True
         try:
             self.redis.xadd(STREAM_NAME, {
@@ -100,20 +100,19 @@ class SqlRedisEventSink:
                 "tenant_id": row.tenant_id,
                 "payload": json.dumps(row.payload, separators=(",", ":"), ensure_ascii=True),
             })
-            row.delivery_state = "queued"
-            row.delivery_attempts += 1
-            row.next_delivery_at = datetime.now(timezone.utc)
-            row.last_delivery_error = None
+            row.stream_state = "queued"
+            row.stream_delivery_attempts += 1
+            row.stream_last_delivery_error = None
             session.commit()
             return True
         except Exception as exc:
             session.rollback()
             row = session.scalar(select(SecurityEvent).where(SecurityEvent.event_id == event_id))
             if row:
-                row.delivery_state = "pending"
-                row.delivery_attempts += 1
+                row.stream_state = "pending"
+                row.stream_delivery_attempts += 1
                 # Store only an exception class; never persist URLs, credentials or response bodies.
-                row.last_delivery_error = type(exc).__name__
+                row.stream_last_delivery_error = type(exc).__name__
                 session.commit()
             log.warning("VIGIL outbox enqueue failed event_id=%s error_type=%s", event_id, type(exc).__name__)
             return False
@@ -124,7 +123,7 @@ class SqlRedisEventSink:
         session = self.session_factory()
         try:
             ids = session.scalars(select(SecurityEvent.event_id).where(
-                SecurityEvent.delivery_state == "pending"
+                SecurityEvent.stream_state == "pending"
             ).order_by(SecurityEvent.created_at).limit(bounded)).all()
             sent = sum(1 for event_id in ids if self._enqueue_one(session, event_id))
             return sent

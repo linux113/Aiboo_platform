@@ -108,6 +108,9 @@ class SecurityEvent(TenantRow):
     next_delivery_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     evidence_purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     last_delivery_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    stream_state: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    stream_delivery_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    stream_last_delivery_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Incident(TenantRow):

@@ -73,6 +73,25 @@ def test_delivery_posts_idempotency_key_and_marks_event_delivered():
     session.close()
 
 
+def test_http_dispatcher_drains_events_even_when_redis_stream_enqueue_is_pending():
+    factory = setup_session()
+    session = factory()
+    row = session.query(SecurityEvent).one()
+    row.delivery_state = "pending"
+    row.stream_state = "pending"
+    session.commit()
+    session.close()
+    dispatcher = AibooEventDispatcher(factory, endpoint="http://backend.test/events",
+                                      api_key="secret", client=FakeClient(201))
+
+    assert dispatcher.deliver_batch() == 1
+    session = factory()
+    row = session.query(SecurityEvent).one()
+    assert row.delivery_state == "delivered"
+    assert row.stream_state == "pending", "HTTP delivery has its own state; Redis retry remains eligible"
+    session.close()
+
+
 def test_failed_delivery_is_retained_with_scheduled_backoff_and_safe_error():
     factory = setup_session()
     client = FakeClient(503)

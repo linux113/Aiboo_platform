@@ -72,7 +72,7 @@ class AibooEventDispatcher:
         session = self.session_factory()
         try:
             rows = session.scalars(select(SecurityEvent).where(
-                SecurityEvent.delivery_state == "queued",
+                SecurityEvent.delivery_state.in_(("pending", "queued")),
                 or_(SecurityEvent.next_delivery_at.is_(None), SecurityEvent.next_delivery_at <= now),
             ).order_by(SecurityEvent.created_at).limit(bounded)).all()
             delivered = 0
@@ -101,6 +101,7 @@ class AibooEventDispatcher:
                         row.next_delivery_at = None
                         log.error("AiBoO event moved to dead letter event_id=%s error_type=%s", event_id, error_type)
                     else:
+                        row.delivery_state = "queued"
                         delay = min(3600, 5 * (2 ** min(max(row.delivery_attempts - 1, 0), 9)))
                         row.next_delivery_at = now + timedelta(seconds=delay)
                         log.warning("AiBoO event delivery deferred event_id=%s error_type=%s", event_id, error_type)
